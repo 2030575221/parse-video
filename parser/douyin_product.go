@@ -119,6 +119,7 @@ func (d douYin) parseProductShareURL(ctx context.Context, productURL *url.URL) (
 		for _, image := range collectDouyinProductSpecImages(detail) {
 			appendDouyinProductSpecImage(info, image.Url)
 		}
+		info.Product.ProductSpec, info.Product.SKUSpecInfo = collectDouyinProductSKUData(detail)
 		if len(gallery) > 0 {
 			info.Images = gallery
 			info.CoverUrl = gallery[0].Url
@@ -247,6 +248,173 @@ func collectDouyinProductSpecImages(promotion gjson.Result) []ImgInfo {
 		collectDouyinSpecImageURLs(root, false, 0, &images)
 	}
 	return images
+}
+
+func collectDouyinProductSKUData(detail gjson.Result) ([]ProductSpecGroup, []ProductSKUInfo) {
+	var roots []gjson.Result
+	collectDouyinSpecMetadataRoots(detail, 0, &roots)
+
+	var productSpecs []ProductSpecGroup
+	var skuSpecs []ProductSKUInfo
+	for _, root := range roots {
+		collectDouyinSKUData(root, 0, &productSpecs, &skuSpecs)
+	}
+	return productSpecs, skuSpecs
+}
+
+func collectDouyinSKUData(value gjson.Result, depth int, productSpecs *[]ProductSpecGroup, skuSpecs *[]ProductSKUInfo) {
+	if depth > 16 {
+		return
+	}
+	if value.IsArray() {
+		for _, child := range value.Array() {
+			collectDouyinSKUData(child, depth+1, productSpecs, skuSpecs)
+		}
+		return
+	}
+	if value.IsObject() {
+		if group, ok := parseDouyinProductSpecGroup(value); ok {
+			mergeDouyinProductSpecGroup(productSpecs, group)
+		}
+		if sku, ok := parseDouyinProductSKUInfo(value); ok {
+			mergeDouyinProductSKUInfo(skuSpecs, sku)
+		}
+		value.ForEach(func(_, child gjson.Result) bool {
+			collectDouyinSKUData(child, depth+1, productSpecs, skuSpecs)
+			return true
+		})
+		return
+	}
+	if value.Type == gjson.String {
+		encoded := strings.TrimSpace(value.String())
+		if strings.HasPrefix(encoded, "{") || strings.HasPrefix(encoded, "[") {
+			nested := gjson.Parse(encoded)
+			if nested.IsObject() || nested.IsArray() {
+				collectDouyinSKUData(nested, depth+1, productSpecs, skuSpecs)
+			}
+		}
+	}
+}
+
+func parseDouyinProductSpecGroup(value gjson.Result) (ProductSpecGroup, bool) {
+	name := firstDouyinProductString(value, "group_name", "spec_name", "name")
+	items := firstDouyinProductArray(value, "item_list", "options", "items", "list", "values")
+	if name == "" || !items.Exists() || !items.IsArray() {
+		return ProductSpecGroup{}, false
+	}
+	group := ProductSpecGroup{GroupName: name}
+	for _, item := range items.Array() {
+		itemName := firstDouyinProductString(item, "item_name", "name", "value", "spec_value")
+		if itemName == "" && item.Type == gjson.String {
+			itemName = item.String()
+		}
+		if itemName == "" {
+			continue
+		}
+		option := ProductSpecOption{
+			ID:       firstDouyinProductString(item, "item_id", "spec_id", "value_id", "id"),
+			ItemName: itemName,
+		}
+		var images []ImgInfo
+		collectDouyinSpecImageURLs(item, false, 0, &images)
+		if len(images) > 0 {
+			option.ImageURL = images[0].Url
+		}
+		group.ItemList = append(group.ItemList, option)
+	}
+	return group, len(group.ItemList) > 0
+}
+
+func parseDouyinProductSKUInfo(value gjson.Result) (ProductSKUInfo, bool) {
+	specs := firstDouyinProductArray(value, "sku_spec", "specs", "spec_values", "specifications")
+	skuID := firstDouyinProductString(value, "sku_id", "skuId")
+	if skuID == "" && specs.Exists() && specs.IsArray() {
+		skuID = firstDouyinProductString(value, "id")
+	}
+	sku := ProductSKUInfo{
+		ID:           skuID,
+		Price:        parseDouyinPriceFen(firstDouyinProductString(value, "price", "sale_price", "discount_price")),
+		MerchantCode: firstDouyinProductString(value, "sku_merchant_code", "merchant_code", "sku_code"),
+	}
+	for _, key := range []string{"sku_image", "sku_img", "image_url", "img_url", "image", "img", "pic"} {
+		var images []ImgInfo
+		collectDouyinSpecImageURLs(value.Get(key), true, 0, &images)
+		if len(images) > 0 {
+			sku.ImageURL = images[0].Url
+			break
+		}
+	}
+	if specs.Exists() && specs.IsArray() {
+		for _, spec := range specs.Array() {
+			if group, ok := parseDouyinProductSpecGroup(spec); ok {
+				sku.SKUSpec = append(sku.SKUSpec, group)
+			}
+		}
+	}
+	return sku, len(sku.SKUSpec) > 0 || (firstDouyinProductString(value, "sku_id", "skuId") != "" && sku.ImageURL != "")
+}
+
+func firstDouyinProductString(value gjson.Result, keys ...string) string {
+	for _, key := range keys {
+		result := value.Get(key)
+		switch result.Type {
+		case gjson.String:
+			if text := strings.TrimSpace(result.String()); text != "" {
+				return text
+			}
+		case gjson.Number:
+			if result.Raw != "" {
+				return result.Raw
+			}
+		}
+	}
+	return ""
+}
+
+func firstDouyinProductArray(value gjson.Result, keys ...string) gjson.Result {
+	for _, key := range keys {
+		result := value.Get(key)
+		if result.Exists() && result.IsArray() {
+			return result
+		}
+	}
+	return gjson.Result{}
+}
+
+func mergeDouyinProductSpecGroup(groups *[]ProductSpecGroup, incoming ProductSpecGroup) {
+	for groupIndex := range *groups {
+		group := &(*groups)[groupIndex]
+		if group.GroupName != incoming.GroupName {
+			continue
+		}
+		for _, option := range incoming.ItemList {
+			merged := false
+			for optionIndex := range group.ItemList {
+				existing := &group.ItemList[optionIndex]
+				if (option.ID != "" && existing.ID == option.ID) || existing.ItemName == option.ItemName {
+					if existing.ImageURL == "" {
+						existing.ImageURL = option.ImageURL
+					}
+					merged = true
+					break
+				}
+			}
+			if !merged {
+				group.ItemList = append(group.ItemList, option)
+			}
+		}
+		return
+	}
+	*groups = append(*groups, incoming)
+}
+
+func mergeDouyinProductSKUInfo(skus *[]ProductSKUInfo, incoming ProductSKUInfo) {
+	for _, existing := range *skus {
+		if incoming.ID != "" && existing.ID == incoming.ID {
+			return
+		}
+	}
+	*skus = append(*skus, incoming)
 }
 
 func collectDouyinSpecMetadataRoots(value gjson.Result, depth int, roots *[]gjson.Result) {

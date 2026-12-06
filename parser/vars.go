@@ -69,13 +69,34 @@ type VideoParseInfo struct {
 }
 
 type ProductInfo struct {
-	ID               string    `json:"id"`
-	PriceMin         int64     `json:"price_min,omitempty"` // 分
-	PriceMax         int64     `json:"price_max,omitempty"` // 分
-	Sales            int64     `json:"sales,omitempty"`
-	ShopName         string    `json:"shop_name,omitempty"`
-	DetailImageError string    `json:"detail_image_error,omitempty"`
-	SpecImages       []ImgInfo `json:"spec_images,omitempty"`
+	ID               string             `json:"id"`
+	PriceMin         int64              `json:"price_min,omitempty"` // 分
+	PriceMax         int64              `json:"price_max,omitempty"` // 分
+	Sales            int64              `json:"sales,omitempty"`
+	ShopName         string             `json:"shop_name,omitempty"`
+	DetailImageError string             `json:"detail_image_error,omitempty"`
+	ProductSpec      []ProductSpecGroup `json:"product_spec,omitempty"`
+	SKUSpecInfo      []ProductSKUInfo   `json:"sku_spec_info,omitempty"`
+	SpecImages       []ImgInfo          `json:"spec_images,omitempty"`
+}
+
+type ProductSpecGroup struct {
+	GroupName string              `json:"group_name"`
+	ItemList  []ProductSpecOption `json:"item_list"`
+}
+
+type ProductSpecOption struct {
+	ID       string `json:"id,omitempty"`
+	ItemName string `json:"item_name"`
+	ImageURL string `json:"image_url,omitempty"`
+}
+
+type ProductSKUInfo struct {
+	ID           string             `json:"id,omitempty"`
+	Price        int64              `json:"price,omitempty"` // 分
+	MerchantCode string             `json:"merchant_code,omitempty"`
+	ImageURL     string             `json:"image_url,omitempty"`
+	SKUSpec      []ProductSpecGroup `json:"sku_spec,omitempty"`
 }
 
 type ImgInfo struct {

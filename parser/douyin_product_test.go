@@ -48,6 +48,54 @@ func TestCollectDouyinProductSpecImages(t *testing.T) {
 	}
 }
 
+func TestCollectDouyinProductSKUData(t *testing.T) {
+	response := gjson.Parse(`{
+		"promotion_h5": {
+			"page_meta": {
+				"common_meta": {
+					"product_spec": [
+						{"group_name": "颜色", "item_list": [
+							{"item_name": "黑色", "img": {"url": "https://p3-item.ecombdimg.com/black.webp"}},
+							{"item_name": "白色", "image": {"url": "https://p3-item.ecombdimg.com/white.webp"}}
+						]},
+						{"group_name": "尺码", "item_list": [
+							{"item_name": "M", "id": "size-m"},
+							{"item_name": "L", "id": "size-l"}
+						]}
+					],
+					"sku_spec_info": [
+						{"sku_id": "sku-black-m", "price": 4990, "sku_image": {"url": "https://p3-item.ecombdimg.com/sku-black.webp"}, "sku_spec": [
+							{"group_name": "颜色", "item_list": [{"item_name": "黑色", "img": {"url": "https://p3-item.ecombdimg.com/black.webp"}}]},
+							{"group_name": "尺码", "item_list": [{"item_name": "M", "id": "size-m"}]}
+						]},
+						{"sku_id": "sku-white-l", "price": 5090, "sku_spec": [
+							{"group_name": "颜色", "item_list": [{"item_name": "白色", "img": {"url": "https://p3-item.ecombdimg.com/white.webp"}}]},
+							{"group_name": "尺码", "item_list": [{"item_name": "L", "id": "size-l"}]}
+						]}
+					]
+				}
+			}
+		}
+	}`)
+
+	productSpecs, skuSpecs := collectDouyinProductSKUData(response)
+	if len(productSpecs) != 2 || productSpecs[0].GroupName != "颜色" || len(productSpecs[0].ItemList) != 2 {
+		t.Fatalf("collectDouyinProductSKUData() product specs = %+v", productSpecs)
+	}
+	if productSpecs[0].ItemList[0].ImageURL != "https://p3-item.ecombdimg.com/black.webp" {
+		t.Errorf("black option image = %q", productSpecs[0].ItemList[0].ImageURL)
+	}
+	if len(skuSpecs) != 2 || skuSpecs[0].ID != "sku-black-m" || skuSpecs[0].Price != 4990 || len(skuSpecs[0].SKUSpec) != 2 {
+		t.Fatalf("collectDouyinProductSKUData() SKU specs = %+v", skuSpecs)
+	}
+	if skuSpecs[0].ImageURL != "https://p3-item.ecombdimg.com/sku-black.webp" {
+		t.Errorf("black SKU image = %q", skuSpecs[0].ImageURL)
+	}
+	if skuSpecs[1].SKUSpec[0].ItemList[0].ImageURL != "https://p3-item.ecombdimg.com/white.webp" {
+		t.Errorf("white SKU option image = %q", skuSpecs[1].SKUSpec[0].ItemList[0].ImageURL)
+	}
+}
+
 func TestIsDouyinProductSpecLabel(t *testing.T) {
 	for _, label := range []string{"尺码", "颜色", "规格图", "SKU"} {
 		if !isDouyinProductSpecLabel(label) {

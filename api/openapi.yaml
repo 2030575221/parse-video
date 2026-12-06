@@ -280,9 +280,61 @@ components:
             detail_image_error:
               type: string
               description: 详情图获取失败时返回的提示
+            product_spec:
+              type: array
+              description: SKU 规格组选项，图片通过 image_url 返回
+              items:
+                type: object
+                properties:
+                  group_name:
+                    type: string
+                  item_list:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        item_name:
+                          type: string
+                        image_url:
+                          type: string
+            sku_spec_info:
+              type: array
+              description: SKU 组合及各组合对应的规格选项
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  price:
+                    type: integer
+                    description: 规格价格，单位为分
+                  merchant_code:
+                    type: string
+                  image_url:
+                    type: string
+                  sku_spec:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        group_name:
+                          type: string
+                        item_list:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              id:
+                                type: string
+                              item_name:
+                                type: string
+                              image_url:
+                                type: string
             spec_images:
               type: array
-              description: 商品规格关联图片；仅详情接口返回规格图片时包含
+              description: SKU 规格图片的去重汇总；仅详情接口返回规格图片时包含
               items:
                 type: object
                 properties:

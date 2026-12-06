@@ -74,6 +74,64 @@ function renderParseResult(data, shareText = "") {
         if (typeof product.shop_name === "string" && product.shop_name) values.push("店铺：" + product.shop_name);
         details.textContent = values.join("　·　");
         if (values.length) result.append(details);
+        const productSpecs = Array.isArray(product.product_spec) ? product.product_spec : [];
+        const skuSpecInfo = Array.isArray(product.sku_spec_info) ? product.sku_spec_info : [];
+        if (productSpecs.length || skuSpecInfo.length) {
+            const skuSection = document.createElement("div");
+            skuSection.className = "product-result-details";
+            const skuHeading = document.createElement("h5");
+            skuHeading.textContent = "SKU 规格数据";
+            skuSection.append(skuHeading);
+
+            for (const group of productSpecs) {
+                const groupRow = document.createElement("div");
+                groupRow.style.cssText = "display: flex; align-items: center; flex-wrap: wrap; gap: 0.5em; margin: 0.5em 0;";
+                const groupName = document.createElement("strong");
+                groupName.textContent = (group?.group_name || "规格") + "：";
+                groupRow.append(groupName);
+                for (const option of Array.isArray(group?.item_list) ? group.item_list : []) {
+                    const optionRow = document.createElement("span");
+                    optionRow.style.cssText = "display: inline-flex; align-items: center; gap: 0.25em;";
+                    const imageURL = safeMediaURL(option?.image_url);
+                    if (imageURL) {
+                        const image = document.createElement("img");
+                        image.src = imageURL;
+                        image.alt = option?.item_name || "规格图";
+                        image.referrerPolicy = "no-referrer";
+                        image.style.cssText = "width: 36px; height: 36px; object-fit: cover;";
+                        optionRow.append(image);
+                    }
+                    const optionName = document.createElement("span");
+                    optionName.textContent = option?.item_name || "";
+                    optionRow.append(optionName);
+                    groupRow.append(optionRow);
+                }
+                skuSection.append(groupRow);
+            }
+
+            for (const sku of skuSpecInfo) {
+                const skuRow = document.createElement("p");
+                const selectedOptions = (Array.isArray(sku?.sku_spec) ? sku.sku_spec : []).map(group => {
+                    const selected = (Array.isArray(group?.item_list) ? group.item_list : [])
+                        .map(item => item?.item_name).filter(Boolean).join("/");
+                    return selected ? `${group?.group_name || "规格"} ${selected}` : "";
+                }).filter(Boolean).join("，");
+                const skuID = sku?.id ? `SKU ${sku.id}` : "SKU";
+                const skuPrice = Number.isFinite(sku?.price) && sku.price > 0 ? `　￥${(sku.price / 100).toFixed(2)}` : "";
+                skuRow.textContent = [skuID, selectedOptions].filter(Boolean).join("：") + skuPrice;
+                const skuImageURL = safeMediaURL(sku?.image_url);
+                if (skuImageURL) {
+                    const skuImage = document.createElement("img");
+                    skuImage.src = skuImageURL;
+                    skuImage.alt = skuID + "规格图";
+                    skuImage.referrerPolicy = "no-referrer";
+                    skuImage.style.cssText = "width: 48px; height: 48px; object-fit: cover; vertical-align: middle; margin-right: 0.5em;";
+                    skuRow.prepend(skuImage);
+                }
+                skuSection.append(skuRow);
+            }
+            result.append(skuSection);
+        }
         if (typeof product.detail_image_error === "string" && product.detail_image_error) {
             const imageWarning = document.createElement("p");
             imageWarning.className = "product-result-details";

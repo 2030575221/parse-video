@@ -267,6 +267,64 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/video/convert/batch:
+    post:
+      summary: 批量生成画幅比例视频副本
+      operationId: convertBatchVideoAspectRatios
+      description: 按每项指定的画幅比例重新解析并转换视频，将成功结果打包为 ZIP；README.txt 会列出失败项目。表单请求体最多 100 MiB。服务器需要 FFmpeg。
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [share_text, ratio]
+              properties:
+                share_text:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: string
+                  description: 分享文案列表，与 ratio 按顺序一一对应
+                ratio:
+                  type: array
+                  items:
+                    type: string
+                    enum: ["9:16", "4:5", "3:4", "2:3", "1:1", "16:9", "4:3", "3:2", "5:4", "21:9"]
+                  description: 每个视频的目标画幅比例
+      responses:
+        "200":
+          description: 包含成功转换视频及 README.txt 结果清单的 ZIP 文件
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: 请求参数无效
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: 请求体超过 100 MiB
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: 请求过于频繁
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: FFmpeg 未安装
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/douyin/download:
     get:
       summary: 重新解析并下载抖音视频

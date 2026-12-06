@@ -39,6 +39,12 @@ var videoAspectRatios = map[string]videoAspectRatio{
 
 var videoConversionSlots = make(chan struct{}, 2)
 
+type videoConversionFailure struct {
+	status  int
+	code    string
+	message string
+}
+
 func findFFmpegExecutable() (string, error) {
 	if configuredPath := strings.TrimSpace(os.Getenv("PARSE_VIDEO_FFMPEG")); configuredPath != "" {
 		if path, err := exec.LookPath(configuredPath); err == nil {
@@ -93,7 +99,7 @@ func v1VideoConvertHandler(c *gin.Context) {
 	}
 	shareText := strings.TrimSpace(c.Request.PostForm.Get("share_text"))
 	ratio := c.Request.PostForm.Get("ratio")
-	dimensions, supportedRatio := videoAspectRatios[ratio]
+	_, supportedRatio := videoAspectRatios[ratio]
 	if shareText == "" || len(shareText) > maxBatchInputBytes || !supportedRatio {
 		sendError(c, http.StatusBadRequest, ErrUnsupportedURL, "请提供有效的分享链接和目标画幅比例")
 		return
@@ -120,38 +126,56 @@ func v1VideoConvertHandler(c *gin.Context) {
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), videoConversionTimeout)
 	defer cancel()
+	convertedPath, title, failure := convertVideoCopy(ctx, shareText, ratio, ffmpegPath)
+	if failure != nil {
+		sendError(c, failure.status, failure.code, failure.message)
+		return
+	}
+	defer os.Remove(convertedPath)
+
+	filename := sanitizeFilename(title) + "_" + strings.ReplaceAll(ratio, ":", "-") + ".mp4"
+	c.Header("Content-Type", "video/mp4")
+	c.Header("Cache-Control", "no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.FileAttachment(convertedPath, filename)
+}
+
+func convertVideoCopy(ctx context.Context, shareText, ratio, ffmpegPath string) (string, string, *videoConversionFailure) {
+	dimensions, supportedRatio := videoAspectRatios[ratio]
+	if !supportedRatio {
+		return "", "", &videoConversionFailure{status: http.StatusBadRequest, code: ErrUnsupportedURL, message: "目标画幅比例无效"}
+	}
+	shareURL, err := utils.RegexpMatchUrlFromString(shareText)
+	if err != nil || !parser.IsSupportedShareURL(shareURL) {
+		return "", "", &videoConversionFailure{status: http.StatusBadRequest, code: ErrUnsupportedURL, message: "无法识别支持的视频分享链接"}
+	}
+
 	info, err := parseVideoShareURL(ctx, shareText)
 	if err != nil {
 		status, code := classifyParseError(err)
-		sendError(c, status, code, parseErrorMessage(err))
-		return
+		return "", "", &videoConversionFailure{status: status, code: code, message: parseErrorMessage(err)}
 	}
 	if info == nil || info.VideoUrl == "" {
-		sendError(c, http.StatusUnprocessableEntity, ErrConversionFailed, "该分享链接没有可转换的视频")
-		return
+		return "", "", &videoConversionFailure{status: http.StatusUnprocessableEntity, code: ErrConversionFailed, message: "该分享链接没有可转换的视频"}
 	}
 
 	original, cleanupOriginal, err := downloadBatchVideo(ctx, info.VideoUrl)
 	if err != nil {
-		sendError(c, http.StatusBadGateway, ErrDownloadFailed, "视频源暂时无法下载，请重新解析后重试")
-		return
+		return "", "", &videoConversionFailure{status: http.StatusBadGateway, code: ErrDownloadFailed, message: "视频源暂时无法下载，请重新解析后重试"}
 	}
 	defer cleanupOriginal()
 	if err := original.Close(); err != nil {
-		sendError(c, http.StatusInternalServerError, ErrConversionFailed, "保存原视频时发生错误")
-		return
+		return "", "", &videoConversionFailure{status: http.StatusInternalServerError, code: ErrConversionFailed, message: "保存原视频时发生错误"}
 	}
 
 	converted, err := os.CreateTemp("", "parse-video-converted-*.mp4")
 	if err != nil {
-		sendError(c, http.StatusInternalServerError, ErrConversionFailed, "创建转换文件失败")
-		return
+		return "", "", &videoConversionFailure{status: http.StatusInternalServerError, code: ErrConversionFailed, message: "创建转换文件失败"}
 	}
 	convertedPath := converted.Name()
-	defer os.Remove(convertedPath)
 	if err := converted.Close(); err != nil {
-		sendError(c, http.StatusInternalServerError, ErrConversionFailed, "创建转换文件失败")
-		return
+		_ = os.Remove(convertedPath)
+		return "", "", &videoConversionFailure{status: http.StatusInternalServerError, code: ErrConversionFailed, message: "创建转换文件失败"}
 	}
 
 	filter := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1", dimensions.width, dimensions.height, dimensions.width, dimensions.height)
@@ -165,22 +189,16 @@ func v1VideoConvertHandler(c *gin.Context) {
 		convertedPath,
 	)
 	if err := command.Run(); err != nil {
+		_ = os.Remove(convertedPath)
 		if ctx.Err() != nil {
-			sendError(c, http.StatusGatewayTimeout, ErrConversionFailed, "视频转换超时，请稍后重试")
-		} else {
-			sendError(c, http.StatusUnprocessableEntity, ErrConversionFailed, "视频转换失败，请确认视频可以正常播放")
+			return "", "", &videoConversionFailure{status: http.StatusGatewayTimeout, code: ErrConversionFailed, message: "视频转换超时，请稍后重试"}
 		}
-		return
+		return "", "", &videoConversionFailure{status: http.StatusUnprocessableEntity, code: ErrConversionFailed, message: "视频转换失败，请确认视频可以正常播放"}
 	}
 	fileInfo, err := os.Stat(convertedPath)
 	if err != nil || fileInfo.Size() == 0 {
-		sendError(c, http.StatusInternalServerError, ErrConversionFailed, "视频转换未生成有效文件")
-		return
+		_ = os.Remove(convertedPath)
+		return "", "", &videoConversionFailure{status: http.StatusInternalServerError, code: ErrConversionFailed, message: "视频转换未生成有效文件"}
 	}
-
-	filename := sanitizeFilename(info.Title) + "_" + strings.ReplaceAll(ratio, ":", "-") + ".mp4"
-	c.Header("Content-Type", "video/mp4")
-	c.Header("Cache-Control", "no-store")
-	c.Header("X-Content-Type-Options", "nosniff")
-	c.FileAttachment(convertedPath, filename)
+	return convertedPath, info.Title, nil
 }

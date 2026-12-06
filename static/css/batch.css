@@ -37,7 +37,6 @@
 }
 
 .batch-remove-button,
-.batch-add-button,
 .batch-actions .mdui-btn,
 .batch-download-button {
     width: auto !important;
@@ -163,6 +162,9 @@
 }
 
 .batch-download-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
     margin-top: 20px;
 }
 

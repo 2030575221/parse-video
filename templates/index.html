@@ -89,12 +89,11 @@
                 <div class="batch-input-row" data-row-id="1">
                     <label class="batch-input-label" for="batch-url-1">视频 1</label>
                     <textarea class="mdui-textfield-input batch-url-input" id="batch-url-1" rows="2" placeholder="粘贴视频分享链接或完整分享文案"></textarea>
-                    <button class="mdui-btn batch-remove-button" type="button" onclick="removeBatchInput(this)" aria-label="移除视频 1">移除</button>
+                    <button class="mdui-btn batch-remove-button" type="button" aria-label="移除视频 1">移除</button>
                 </div>
             </div>
             <div class="batch-actions">
                 <span id="batchInputCount" class="batch-input-count">1 个输入框</span>
-                <button class="mdui-btn batch-add-button" id="addBatchInputButton" type="button" onclick="addBatchInput()">添加输入框</button>
                 <button class="mdui-btn mdui-color-theme-accent mdui-ripple" id="parseBatchButton" type="button" onclick="parseAll()"><span>解析全部</span></button>
                 <button class="mdui-btn mdui-color-red mdui-ripple" id="clearBatchButton" type="button" onclick="clearBatchInputs()"><span>清空</span></button>
             </div>

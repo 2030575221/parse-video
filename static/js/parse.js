@@ -178,6 +178,41 @@ function submitVideoConversion(shareText, ratio) {
     form.remove();
 }
 
+function submitBatchVideoConversions(items) {
+    if (!Array.isArray(items) || items.length === 0) {
+        showTextSnackbar("没有可转换的视频");
+        return false;
+    }
+    const params = new URLSearchParams();
+    for (const item of items) {
+        params.append("share_text", item.shareText);
+        params.append("ratio", item.ratio);
+    }
+    if (new TextEncoder().encode(params.toString()).length > maxBatchRequestBytes) {
+        showTextSnackbar(batchRequestTooLargeMessage);
+        return false;
+    }
+
+    const form = document.createElement("form");
+    form.method = "POST";
+    form.action = "/api/v1/video/convert/batch";
+    form.target = "_blank";
+    form.hidden = true;
+    for (const item of items) {
+        for (const [name, value] of [["share_text", item.shareText], ["ratio", item.ratio]]) {
+            const input = document.createElement("input");
+            input.type = "hidden";
+            input.name = name;
+            input.value = value;
+            form.append(input);
+        }
+    }
+    document.body.append(form);
+    form.submit();
+    form.remove();
+    return true;
+}
+
 let nextBatchRowId = 2;
 let batchParsing = false;
 let batchDownloadItems = [];
@@ -196,17 +231,20 @@ function updateBatchInputLabels() {
         label.textContent = "视频 " + number;
         label.htmlFor = input.id;
         remove.setAttribute("aria-label", "移除视频 " + number);
-        remove.disabled = batchParsing || rows.length === 1;
+        remove.disabled = batchParsing || rows.length === 1 || (index === rows.length - 1 && !input.value.trim());
     });
-    document.getElementById("batchInputCount").textContent = rows.length + " 个输入框";
-    document.getElementById("addBatchInputButton").disabled = batchParsing;
+    document.getElementById("batchInputCount").textContent = rows.length + " 个输入框（填写后自动增加）";
     document.getElementById("parseBatchButton").disabled = batchParsing;
     document.getElementById("clearBatchButton").disabled = batchParsing;
     document.querySelectorAll(".batch-url-input").forEach(input => { input.disabled = batchParsing; });
 }
 
-function addBatchInput() {
-    const rows = getBatchInputRows();
+function bindBatchInput(input) {
+    input.addEventListener("input", handleBatchInputChange);
+    input.addEventListener("blur", trimEmptyBatchInputs);
+}
+
+function appendBatchInput() {
     if (batchParsing) {
         return;
     }
@@ -224,6 +262,7 @@ function addBatchInput() {
     input.id = "batch-url-" + rowId;
     input.rows = 2;
     input.placeholder = "粘贴视频分享链接或完整分享文案";
+    bindBatchInput(input);
 
     const remove = document.createElement("button");
     remove.className = "mdui-btn batch-remove-button";
@@ -234,7 +273,44 @@ function addBatchInput() {
     row.append(label, input, remove);
     document.getElementById("batchInputs").append(row);
     updateBatchInputLabels();
-    input.focus();
+}
+
+function handleBatchInputChange(event) {
+    if (batchParsing) {
+        return;
+    }
+    const input = event.currentTarget;
+    const rows = getBatchInputRows();
+    if (input.value.trim() && input.closest(".batch-input-row") === rows[rows.length - 1]) {
+        appendBatchInput();
+    } else {
+        updateBatchInputLabels();
+    }
+}
+
+function ensureTrailingEmptyBatchInput() {
+    if (batchParsing) {
+        return;
+    }
+    const rows = getBatchInputRows();
+    const lastInput = rows[rows.length - 1]?.querySelector(".batch-url-input");
+    if (!lastInput || lastInput.value.trim()) {
+        appendBatchInput();
+    }
+}
+
+function trimEmptyBatchInputs() {
+    if (batchParsing) {
+        return;
+    }
+    const rows = getBatchInputRows();
+    rows.slice(0, -1).forEach(row => {
+        if (!row.querySelector(".batch-url-input").value.trim()) {
+            row.remove();
+        }
+    });
+    ensureTrailingEmptyBatchInput();
+    updateBatchInputLabels();
 }
 
 function removeBatchInput(button) {
@@ -242,8 +318,11 @@ function removeBatchInput(button) {
     if (batchParsing || rows.length <= 1) {
         return;
     }
-    button.closest(".batch-input-row").remove();
-    updateBatchInputLabels();
+    const row = button.closest(".batch-input-row");
+    if (row) {
+        row.remove();
+        trimEmptyBatchInputs();
+    }
 }
 
 function createBatchResultCard(index) {
@@ -298,7 +377,37 @@ function addBatchDownloadButton(items) {
     button.textContent = "下载全部成功视频（" + items.length + "）";
     button.addEventListener("click", () => downloadBatchVideos(items));
     toolbar.append(button);
+
+    const convertibleItems = getBatchVideoConversionItems();
+    if (convertibleItems.length > 0) {
+        const convertButton = document.createElement("button");
+        convertButton.type = "button";
+        convertButton.className = "mdui-btn mdui-color-theme-accent mdui-ripple batch-download-button";
+        convertButton.textContent = "下载全部转换视频（" + convertibleItems.length + "）";
+        convertButton.addEventListener("click", () => {
+            const currentItems = getBatchVideoConversionItems();
+            if (submitBatchVideoConversions(currentItems)) {
+                document.getElementById("batchStatus").textContent = "正在转换并打包 " + currentItems.length + " 个视频，完成后开始下载。";
+                showTextSnackbar("正在转换并打包 " + currentItems.length + " 个视频，完成后开始下载", 6000);
+            }
+        });
+        toolbar.append(convertButton);
+    }
+
     document.getElementById("batchResults").prepend(toolbar);
+}
+
+function getBatchVideoConversionItems() {
+    return Array.from(document.querySelectorAll(".batch-result-card.is-success"))
+        .map(card => {
+            const source = card.querySelector(".batch-result-source");
+            const ratio = card.querySelector(".video-aspect-select");
+            if (!source || !ratio) {
+                return null;
+            }
+            return { shareText: source.textContent, ratio: ratio.value };
+        })
+        .filter(Boolean);
 }
 
 async function parseAll() {
@@ -470,6 +579,8 @@ function initBatchInputs() {
     document.querySelectorAll(".batch-remove-button").forEach(button => {
         button.addEventListener("click", () => removeBatchInput(button));
     });
+    document.querySelectorAll(".batch-url-input").forEach(bindBatchInput);
+    ensureTrailingEmptyBatchInput();
     updateBatchInputLabels();
 }
 

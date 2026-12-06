@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/cobra"
+	"github.com/wujunwei928/parse-video/parser"
 )
 
 var serveCmd = &cobra.Command{
@@ -23,6 +24,8 @@ var serveCmd = &cobra.Command{
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
+	defer parser.CloseDouyinProductBrowser()
+
 	port, _ := cmd.Flags().GetString("port")
 	addr := ":" + port
 	username := os.Getenv("PARSE_VIDEO_USERNAME")

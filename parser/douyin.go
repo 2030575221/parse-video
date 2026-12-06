@@ -183,6 +183,10 @@ func (d douYin) parseShareUrl(ctx context.Context, shareUrl string) (*VideoParse
 		return d.parsePcShareUrl(ctx, shareUrl) // 解析电脑网页端链接
 	case "v.douyin.com":
 		return d.parseAppShareUrl(ctx, shareUrl) // 解析App分享链接
+	case "haohuo.jinritemai.com":
+		if isDouyinProductURL(urlRes) {
+			return d.parseProductShareURL(ctx, urlRes)
+		}
 	}
 
 	return nil, fmt.Errorf("douyin not support this host: %s", urlRes.Host)
@@ -208,6 +212,9 @@ func (d douYin) parseAppShareUrl(ctx context.Context, shareUrl string) (*VideoPa
 	locationRes, err := checkedLocation(SourceDouYin, res)
 	if err != nil {
 		return nil, err
+	}
+	if isDouyinProductURL(locationRes) {
+		return d.parseProductShareURL(ctx, locationRes)
 	}
 
 	videoId, err := d.parseVideoIdFromPath(locationRes.Path)

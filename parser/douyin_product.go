@@ -1,0 +1,556 @@
+package parser
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	cdpruntime "github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/chromedp"
+	"github.com/tidwall/gjson"
+)
+
+const douyinProductDetailEndpoint = "https://haohuo.jinritemai.com/aweme/v2/shop/promotion/pack/h5/"
+
+var douyinProductBrowserState struct {
+	sync.Mutex
+	browser *douyinProductBrowser
+}
+
+type douyinProductBrowser struct {
+	ctx    context.Context
+	cancel func()
+	slots  chan struct{}
+}
+
+type douyinProductShareDetail struct {
+	Title    string `json:"title"`
+	Sales    int64  `json:"sales"`
+	MinPrice int64  `json:"min_price"`
+	MaxPrice int64  `json:"max_price"`
+	Image    struct {
+		URLList []string `json:"url_list"`
+	} `json:"img"`
+}
+
+const maxDouyinProductMetadataBytes = 64 << 10
+
+func isDouyinProductURL(target *url.URL) bool {
+	if target == nil || httpHostname(target) != "haohuo.jinritemai.com" {
+		return false
+	}
+	return target.Path == "/ecommerce/trade/detail/index.html" || strings.HasPrefix(target.Path, "/views/product/")
+}
+
+func (d douYin) parseProductShareURL(ctx context.Context, productURL *url.URL) (*VideoParseInfo, error) {
+	if !isDouyinProductURL(productURL) {
+		return nil, errors.New("unsupported douyin product URL")
+	}
+
+	query := productURL.Query()
+	productID := strings.TrimSpace(query.Get("id"))
+	if productID == "" {
+		productID = douyinProductIDFromSchema(query.Get("detail_schema"))
+	}
+	if _, err := strconv.ParseUint(productID, 10, 64); err != nil {
+		return nil, errors.New("douyin product link is missing a valid product id")
+	}
+
+	shareDetail := decodeDouyinProductShareDetail(query.Get("goods_detail"))
+	product := &ProductInfo{
+		ID:       productID,
+		PriceMin: shareDetail.MinPrice,
+		PriceMax: shareDetail.MaxPrice,
+		Sales:    shareDetail.Sales,
+	}
+	info := &VideoParseInfo{Title: strings.TrimSpace(shareDetail.Title), Product: product}
+	for _, imageURL := range shareDetail.Image.URLList {
+		appendDouyinProductImage(info, imageURL)
+	}
+
+	if detail, err := d.fetchDouyinProductDetail(ctx, productURL, productID); err == nil {
+		if title := strings.TrimSpace(detail.Get("promotion_h5.basic_info_data.title_info.title").String()); title != "" {
+			info.Title = title
+		}
+		info.Product.ShopName = strings.TrimSpace(detail.Get("promotion_h5.shop_info.basic_info.shop_name").String())
+		if price := detail.Get("promotion_h5.basic_info_data.price_info.price.min_price").String(); info.Product.PriceMin == 0 {
+			info.Product.PriceMin = parseDouyinPriceFen(price)
+		}
+		var gallery []ImgInfo
+		for _, media := range detail.Get("promotion_h5.head_figure_data.media_list").Array() {
+			switch media.Get("type").String() {
+			case "image":
+				for _, image := range media.Get("content_list").Array() {
+					imageInfo := normalizeDouyinProductImageURL(image.Get("url").String())
+					if imageInfo != "" {
+						gallery = append(gallery, ImgInfo{Url: imageInfo})
+					}
+				}
+			case "video":
+				if info.VideoUrl == "" {
+					for _, video := range media.Get("content_list").Array() {
+						if videoURL := normalizeDouyinProductVideoURL(video.Get("url").String()); videoURL != "" {
+							info.VideoUrl = videoURL
+							break
+						}
+					}
+				}
+			}
+		}
+		if len(gallery) > 0 {
+			info.Images = gallery
+			info.CoverUrl = gallery[0].Url
+		} else {
+			info.Product.DetailImageError = "商品详情接口未返回可用图片"
+		}
+	} else {
+		info.Product.DetailImageError = "无法获取商品详情图，请确认 Chrome/Chromium 已安装且抖音商城可访问"
+	}
+
+	if info.Title == "" {
+		return nil, errors.New("douyin product page did not provide a title")
+	}
+	if len(info.Images) > 0 && info.CoverUrl == "" {
+		info.CoverUrl = info.Images[0].Url
+	}
+	return info, nil
+}
+
+func (d douYin) fetchDouyinProductDetail(ctx context.Context, productURL *url.URL, productID string) (gjson.Result, error) {
+	browser, err := getDouyinProductBrowser()
+	if err != nil {
+		return gjson.Result{}, err
+	}
+	select {
+	case browser.slots <- struct{}{}:
+		defer func() { <-browser.slots }()
+	case <-ctx.Done():
+		return gjson.Result{}, ctx.Err()
+	}
+
+	body, err := douyinProductDetailRequestBody(productURL, productID)
+	if err != nil {
+		return gjson.Result{}, err
+	}
+	tabCtx, cancelTab := chromedp.NewContext(browser.ctx)
+	defer cancelTab()
+	stopRequestCancellation := context.AfterFunc(ctx, cancelTab)
+	defer stopRequestCancellation()
+	pageCtx, cancelPage := context.WithTimeout(tabCtx, 40*time.Second)
+	defer cancelPage()
+
+	if err := chromedp.Run(pageCtx, chromedp.Navigate(productURL.String())); err != nil {
+		if ctx.Err() != nil {
+			return gjson.Result{}, ctx.Err()
+		}
+		return gjson.Result{}, fmt.Errorf("navigate douyin product page: %w", err)
+	}
+	if err := chromedp.Run(pageCtx, chromedp.WaitReady("body", chromedp.ByQuery)); err != nil {
+		return gjson.Result{}, fmt.Errorf("wait for douyin product page: %w", err)
+	}
+	if err := chromedp.Run(pageCtx,
+		chromedp.Poll(`Boolean(window.fetch && window.fetch._u && window.bdms)`, nil, chromedp.WithPollingTimeout(15*time.Second)),
+	); err != nil {
+		return gjson.Result{}, fmt.Errorf("wait for douyin product signer: %w", err)
+	}
+
+	verifyFP := "verify_" + d.randSeq(32)
+	requestQuery := "is_h5=1&is_native_h5=1&origin_type=detail_share_v2&verifyFp=" + url.QueryEscape(verifyFP)
+	requestURL := douyinProductDetailEndpoint + "?" + requestQuery
+	encodedBody, err := json.Marshal(body.Encode())
+	if err != nil {
+		return gjson.Result{}, errors.New("encode douyin product request failed")
+	}
+	encodedURL, err := json.Marshal(requestURL)
+	if err != nil {
+		return gjson.Result{}, errors.New("encode douyin product endpoint failed")
+	}
+	encodedVerifyFP, err := json.Marshal(verifyFP)
+	if err != nil {
+		return gjson.Result{}, errors.New("encode douyin browser identifier failed")
+	}
+	script := fmt.Sprintf(`(async () => {
+  document.cookie = "s_v_web_id=" + %s + "; path=/; SameSite=Lax";
+  try {
+    const response = await window.fetch(%s, {
+      method: "POST",
+      credentials: "include",
+      headers: {"Content-Type": "application/x-www-form-urlencoded"},
+      body: %s
+    });
+    return JSON.stringify({status: response.status, body: await response.text()});
+  } catch (error) {
+    return JSON.stringify({error: String(error)});
+  }
+})()`, string(encodedVerifyFP), string(encodedURL), string(encodedBody))
+
+	var resultText string
+	awaitPromise := func(params *cdpruntime.EvaluateParams) *cdpruntime.EvaluateParams {
+		return params.WithAwaitPromise(true)
+	}
+	if err := chromedp.Run(pageCtx, chromedp.Evaluate(script, &resultText, awaitPromise)); err != nil {
+		if ctx.Err() != nil {
+			return gjson.Result{}, ctx.Err()
+		}
+		return gjson.Result{}, errors.New("request douyin product detail failed")
+	}
+	var response struct {
+		Status int    `json:"status"`
+		Body   string `json:"body"`
+		Error  string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(resultText), &response); err != nil || response.Error != "" {
+		return gjson.Result{}, errors.New("read douyin product detail response failed")
+	}
+	if response.Status < http.StatusOK || response.Status >= http.StatusMultipleChoices {
+		return gjson.Result{}, fmt.Errorf("douyin product detail returned status %d", response.Status)
+	}
+	if status := gjson.Get(response.Body, "status_code"); status.Exists() && status.Int() != 0 {
+		return gjson.Result{}, fmt.Errorf("douyin product detail returned status code %d", status.Int())
+	}
+	if !gjson.Get(response.Body, "promotion_h5").Exists() {
+		return gjson.Result{}, errors.New("douyin product detail did not return product data")
+	}
+	return gjson.Parse(response.Body), nil
+}
+
+func getDouyinProductBrowser() (*douyinProductBrowser, error) {
+	douyinProductBrowserState.Lock()
+	defer douyinProductBrowserState.Unlock()
+	if douyinProductBrowserState.browser != nil {
+		return douyinProductBrowserState.browser, nil
+	}
+
+	chromePath, err := findDouyinChromePath()
+	if err != nil {
+		return nil, err
+	}
+	options := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
+	options = append(options,
+		chromedp.ExecPath(chromePath),
+		chromedp.Headless,
+		chromedp.NoFirstRun,
+		chromedp.NoDefaultBrowserCheck,
+	)
+	if proxy, ok := proxyURL.Load().(string); ok && proxy != "" {
+		options = append(options, chromedp.ProxyServer(proxy))
+	}
+	allocatorCtx, cancelAllocator := chromedp.NewExecAllocator(context.Background(), options...)
+	browserCtx, cancelBrowser := chromedp.NewContext(allocatorCtx)
+	if err := chromedp.Run(browserCtx); err != nil {
+		cancelBrowser()
+		cancelAllocator()
+		return nil, errors.New("启动 Chrome 失败")
+	}
+	browser := &douyinProductBrowser{
+		ctx: browserCtx,
+		cancel: func() {
+			cancelBrowser()
+			cancelAllocator()
+		},
+		slots: make(chan struct{}, 1),
+	}
+	douyinProductBrowserState.browser = browser
+	return browser, nil
+}
+
+// CloseDouyinProductBrowser releases the headless browser used for product detail requests.
+func CloseDouyinProductBrowser() {
+	douyinProductBrowserState.Lock()
+	browser := douyinProductBrowserState.browser
+	douyinProductBrowserState.browser = nil
+	douyinProductBrowserState.Unlock()
+	if browser != nil {
+		browser.cancel()
+	}
+}
+
+func findDouyinChromePath() (string, error) {
+	if configured := strings.TrimSpace(os.Getenv("PARSE_VIDEO_CHROME_PATH")); configured != "" {
+		if _, err := os.Stat(configured); err == nil {
+			return configured, nil
+		}
+		return "", errors.New("PARSE_VIDEO_CHROME_PATH 指向的浏览器不存在")
+	}
+	for _, name := range []string{"chrome.exe", "chromium.exe", "chrome", "chromium"} {
+		if path, err := exec.LookPath(name); err == nil {
+			return path, nil
+		}
+	}
+	for _, root := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("LOCALAPPDATA")} {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		for _, relative := range []string{
+			filepath.Join("Google", "Chrome", "Application", "chrome.exe"),
+			filepath.Join("Chromium", "Application", "chrome.exe"),
+		} {
+			path := filepath.Join(root, relative)
+			if _, err := os.Stat(path); err == nil {
+				return path, nil
+			}
+		}
+	}
+	return "", errors.New("未找到 Chrome 或 Chromium，请设置 PARSE_VIDEO_CHROME_PATH")
+}
+
+func douyinProductDetailRequestBody(productURL *url.URL, productID string) (url.Values, error) {
+	var schema *url.URL
+	if productURL != nil {
+		schema = parseDouyinProductSchema(productURL.Query().Get("detail_schema"))
+	}
+	var schemaValues url.Values
+	if schema != nil {
+		schemaValues = schema.Query()
+	}
+
+	requestAdditions := strings.TrimSpace(schemaValues.Get("request_additions"))
+	if requestAdditions == "" {
+		requestAdditions = `{"from_internal_feed":"false","cps_track":"","marketing_channel":"","ecom_scene_id":""}`
+	}
+	additionFields := map[string]string{}
+	if err := json.Unmarshal([]byte(requestAdditions), &additionFields); err != nil {
+		return nil, errors.New("douyin product link contains invalid request additions")
+	}
+	uiParams, err := json.Marshal(map[string]any{
+		"source_page":             fallbackDouyinProductValue(schemaValues.Get("source_page"), "copy"),
+		"from_live":               false,
+		"from_video":              nil,
+		"source_method":           "guess_you_like",
+		"carrier_source":          "xtab_homepage",
+		"three_d_log_data":        nil,
+		"follow_status":           nil,
+		"which_account":           nil,
+		"ad_log_extra":            nil,
+		"from_group_id":           nil,
+		"bolt_param":              nil,
+		"transition_tracker_data": nil,
+		"request_additions":       requestAdditions,
+		"selected_ids":            nil,
+		"window_reposition":       nil,
+		"is_short_screen":         nil,
+		"full_mode":               true,
+	})
+	if err != nil {
+		return nil, errors.New("build douyin product request parameters failed")
+	}
+
+	metaParam := defaultDouyinProductMetaParam()
+	if schema != nil {
+		if encoded := schemaValues.Get("meta_params"); encoded != "" {
+			if decoded, decodeErr := decodeDouyinProductMetaParam(encoded); decodeErr == nil {
+				metaParam = decoded
+			}
+		}
+	}
+	if len(metaParam) > maxDouyinProductMetadataBytes {
+		return nil, errors.New("douyin product metadata is too large")
+	}
+
+	authorID := ""
+	if schema != nil {
+		authorID = schemaValues.Get("kol_id")
+	}
+	if authorID == "" && productURL != nil {
+		authorID = strings.SplitN(productURL.Query().Get("origin_id"), "_", 2)[0]
+	}
+	if _, err := strconv.ParseUint(authorID, 10, 64); err != nil {
+		authorID = ""
+	}
+
+	sourcePage := fallbackDouyinProductValue(schemaValues.Get("source_page"), "copy")
+	enterFrom := fallbackDouyinProductValue(schemaValues.Get("enter_from"), sourcePage)
+	body := url.Values{
+		"ui_params":          {string(uiParams)},
+		"use_new_price":      {"1"},
+		"is_h5":              {"1"},
+		"bff_type":           {"2"},
+		"is_in_app":          {"0"},
+		"origin_type":        {"detail_share_v2"},
+		"promotion_ids":      {productID},
+		"item_id":            {"0"},
+		"meta_param":         {metaParam},
+		"source_page":        {sourcePage},
+		"request_additions":  {requestAdditions},
+		"author_id":          {authorID},
+		"isFromVideo":        {"false"},
+		"ec_s":               {schemaValues.Get("ec_s")},
+		"ec_promotion_id":    {productID},
+		"enter_from":         {enterFrom},
+		"enable_timing":      {"true"},
+		"from_internal_feed": {fallbackDouyinProductValue(additionFields["from_internal_feed"], "false")},
+		"cps_track":          {additionFields["cps_track"]},
+		"marketing_channel":  {additionFields["marketing_channel"]},
+		"ecom_scene_id":      {additionFields["ecom_scene_id"]},
+		"is_new_h5_bff":      {"1"},
+	}
+	return body, nil
+}
+
+func parseDouyinProductSchema(raw string) *url.URL {
+	for range 4 {
+		if strings.HasPrefix(raw, "sslocal://") {
+			schema, err := url.Parse(raw)
+			if err == nil && schema.Host == "ec_goods_detail" {
+				return schema
+			}
+			return nil
+		}
+		decoded, err := url.QueryUnescape(raw)
+		if err != nil || decoded == raw {
+			break
+		}
+		raw = decoded
+	}
+	return nil
+}
+
+func decodeDouyinProductMetaParam(encoded string) (string, error) {
+	if len(encoded) == 0 || len(encoded) > maxDouyinProductMetadataBytes*2 {
+		return "", errors.New("invalid douyin product metadata size")
+	}
+	encoded = strings.ReplaceAll(encoded, " ", "+")
+	var compressed []byte
+	var err error
+	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		compressed, err = encoding.DecodeString(encoded)
+		if err == nil {
+			break
+		}
+	}
+	if err != nil || len(compressed) > maxDouyinProductMetadataBytes {
+		return "", errors.New("decode douyin product metadata failed")
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		return "", errors.New("open douyin product metadata failed")
+	}
+	defer reader.Close()
+	data, err := io.ReadAll(io.LimitReader(reader, maxDouyinProductMetadataBytes+1))
+	if err != nil || len(data) > maxDouyinProductMetadataBytes || !json.Valid(data) {
+		return "", errors.New("read douyin product metadata failed")
+	}
+	return string(data), nil
+}
+
+func defaultDouyinProductMetaParam() string {
+	metaParam, _ := json.Marshal(map[string]any{
+		"need_shop_category":             false,
+		"small_video_id":                 "",
+		"personal_extra":                 nil,
+		"qpon_meta":                      map[string]string{"token": "", "ad_id": "", "req_id": "", "cid": ""},
+		"promotion_dispense_passthrough": nil,
+		"enter_from":                     "homepage_bottom_tab",
+		"is_ad_traffic":                  false,
+		"is_star_atlas":                  false,
+		"small_video_type":               "",
+		"warehouse_list_id":              nil,
+	})
+	return string(metaParam)
+}
+
+func fallbackDouyinProductValue(value, fallback string) string {
+	if strings.TrimSpace(value) != "" {
+		return value
+	}
+	return fallback
+}
+
+func decodeDouyinProductShareDetail(encoded string) douyinProductShareDetail {
+	for range 4 {
+		var detail douyinProductShareDetail
+		if err := json.Unmarshal([]byte(encoded), &detail); err == nil {
+			return detail
+		}
+		decoded, err := url.QueryUnescape(encoded)
+		if err != nil || decoded == encoded {
+			break
+		}
+		encoded = decoded
+	}
+	return douyinProductShareDetail{}
+}
+
+func douyinProductIDFromSchema(schema string) string {
+	for range 4 {
+		if strings.HasPrefix(schema, "sslocal://") {
+			if target, err := url.Parse(schema); err == nil {
+				for _, key := range []string{"product_id", "promotion_id", "id"} {
+					if id := strings.TrimSpace(target.Query().Get(key)); id != "" {
+						return id
+					}
+				}
+			}
+		}
+		decoded, err := url.QueryUnescape(schema)
+		if err != nil || decoded == schema {
+			break
+		}
+		schema = decoded
+	}
+	return ""
+}
+
+func appendDouyinProductImage(info *VideoParseInfo, rawURL string) {
+	imageURL := normalizeDouyinProductImageURL(rawURL)
+	if imageURL == "" {
+		return
+	}
+	parsed, _ := url.Parse(imageURL)
+	for _, existing := range info.Images {
+		existingURL, _ := url.Parse(existing.Url)
+		if existingURL != nil && existingURL.Path == parsed.Path {
+			return
+		}
+	}
+	info.Images = append(info.Images, ImgInfo{Url: imageURL})
+}
+
+func normalizeDouyinProductImageURL(rawURL string) string {
+	target, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || target.User != nil || target.Host == "" {
+		return ""
+	}
+	if target.Scheme != "https" && target.Scheme != "http" {
+		return ""
+	}
+	if !hostMatches(httpHostname(target), "ecombdimg.com") {
+		return ""
+	}
+	target.Scheme = "https"
+	return target.String()
+}
+
+func normalizeDouyinProductVideoURL(rawURL string) string {
+	target, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || target.User != nil || target.Scheme != "https" || httpHostname(target) == "" {
+		return ""
+	}
+	host := httpHostname(target)
+	if !hostMatches(host, "zjcdn.com") && !hostMatches(host, "douyinvod.com") {
+		return ""
+	}
+	return target.String()
+}
+
+func parseDouyinPriceFen(raw string) int64 {
+	value, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || value < 0 {
+		return 0
+	}
+	return value
+}

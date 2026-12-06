@@ -25,7 +25,7 @@ function isDouyinShareText(value) {
     const links = normalized.match(/https?:\/\/[^\s]+/ig) || [];
     return links.some(link => {
         try {
-            return ["v.douyin.com", "www.douyin.com", "www.iesdouyin.com"].includes(new URL(link).hostname.toLowerCase());
+            return ["v.douyin.com", "www.douyin.com", "www.iesdouyin.com", "haohuo.jinritemai.com"].includes(new URL(link).hostname.toLowerCase());
         } catch {
             return false;
         }
@@ -54,17 +54,41 @@ function appendDownloadLink(container, url, label, filename) {
 
 function renderParseResult(data, shareText = "") {
     const result = document.createDocumentFragment();
+    const product = data?.product && typeof data.product === "object" ? data.product : null;
     const title = document.createElement("h4");
     title.textContent = typeof data.title === "string" ? data.title : "";
     result.append(title);
-    appendDownloadLink(result, safeMediaURL(data.cover_url), "下载封面", "video");
+    if (product) {
+        const details = document.createElement("p");
+        details.className = "product-result-details";
+        const values = [];
+        if (typeof product.id === "string" && product.id) values.push("商品 ID：" + product.id);
+        if (Number.isFinite(product.price_min) && product.price_min > 0) {
+            const minimum = (product.price_min / 100).toFixed(2);
+            const maximum = Number.isFinite(product.price_max) && product.price_max > 0
+                ? (product.price_max / 100).toFixed(2)
+                : minimum;
+            values.push("价格：￥" + (minimum === maximum ? minimum : minimum + "–￥" + maximum));
+        }
+        if (Number.isFinite(product.sales) && product.sales > 0) values.push("已售：" + product.sales);
+        if (typeof product.shop_name === "string" && product.shop_name) values.push("店铺：" + product.shop_name);
+        details.textContent = values.join("　·　");
+        if (values.length) result.append(details);
+        if (typeof product.detail_image_error === "string" && product.detail_image_error) {
+            const imageWarning = document.createElement("p");
+            imageWarning.className = "product-result-details";
+            imageWarning.textContent = "详情图获取失败：" + product.detail_image_error;
+            result.append(imageWarning);
+        }
+    }
+    appendDownloadLink(result, safeMediaURL(data.cover_url), product ? "下载商品主图" : "下载封面", "cover");
     const directVideoURL = safeMediaURL(data.video_url);
     const videoDownloadURL = directVideoURL && isDouyinShareText(shareText)
         ? "/api/v1/douyin/download?url=" + encodeURIComponent(shareText)
         : directVideoURL;
     const videoFilename = ((typeof data.title === "string" && data.title.trim()) || "video")
         .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_") + ".mp4";
-    appendDownloadLink(result, videoDownloadURL, "下载视频", videoFilename);
+    appendDownloadLink(result, videoDownloadURL, product ? "下载商品视频" : "下载视频", videoFilename);
     appendDownloadLink(result, safeMediaURL(data.music_url), "下载音频", "audio");
 
     const gallery = Array.isArray(data.images) ? data.images.flatMap((item, index) => {
@@ -77,7 +101,7 @@ function renderParseResult(data, shareText = "") {
         header.style.cssText = "display: flex; justify-content: space-between; align-items: center; margin-bottom: 1em;";
         const label = document.createElement("h4");
         label.style.margin = "0";
-        label.textContent = "图集";
+        label.textContent = product ? "商品图片" : "图集";
         header.append(label);
 
         const images = gallery.filter(item => item.url);
@@ -86,7 +110,7 @@ function renderParseResult(data, shareText = "") {
             download.type = "button";
             download.className = "mdui-btn mdui-color-theme-accent mdui-ripple";
             const downloadLabel = document.createElement("span");
-            downloadLabel.textContent = "下载全部图片";
+            downloadLabel.textContent = product ? "下载全部商品图片（" + images.length + "）" : "下载全部图片";
             download.append(downloadLabel);
             download.addEventListener("click", () => downloadAllImages(images, title.textContent));
             header.append(download);

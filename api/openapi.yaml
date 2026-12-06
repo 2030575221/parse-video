@@ -260,6 +260,26 @@ components:
                 type: string
               live_photo_url:
                 type: string
+        product:
+          type: object
+          description: 抖音商城商品信息，仅商品分享链接返回
+          properties:
+            id:
+              type: string
+            price_min:
+              type: integer
+              description: 最低价，单位为分
+            price_max:
+              type: integer
+              description: 最高价，单位为分
+            sales:
+              type: integer
+              description: 分享信息中公开的销量
+            shop_name:
+              type: string
+            detail_image_error:
+              type: string
+              description: 详情图获取失败时返回的提示
 
     Platform:
       type: object

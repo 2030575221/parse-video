@@ -60,11 +60,21 @@ type VideoParseInfo struct {
 		Name   string `json:"name"`   // 作者名称
 		Avatar string `json:"avatar"` // 作者头像
 	} `json:"author"`
-	Title    string    `json:"title"`     // 描述
-	VideoUrl string    `json:"video_url"` // 视频播放地址
-	MusicUrl string    `json:"music_url"` // 音乐播放地址
-	CoverUrl string    `json:"cover_url"` // 视频封面地址
-	Images   []ImgInfo `json:"images"`    // 图集图片地址列表
+	Title    string       `json:"title"`             // 描述
+	VideoUrl string       `json:"video_url"`         // 视频播放地址
+	MusicUrl string       `json:"music_url"`         // 音乐播放地址
+	CoverUrl string       `json:"cover_url"`         // 视频封面地址
+	Images   []ImgInfo    `json:"images"`            // 图集图片地址列表
+	Product  *ProductInfo `json:"product,omitempty"` // 抖音商城商品信息
+}
+
+type ProductInfo struct {
+	ID               string `json:"id"`
+	PriceMin         int64  `json:"price_min,omitempty"` // 分
+	PriceMax         int64  `json:"price_max,omitempty"` // 分
+	Sales            int64  `json:"sales,omitempty"`
+	ShopName         string `json:"shop_name,omitempty"`
+	DetailImageError string `json:"detail_image_error,omitempty"`
 }
 
 type ImgInfo struct {
@@ -88,7 +98,7 @@ type videoSourceInfo struct {
 // 视频渠道映射信息
 var videoSourceInfoMapping = map[string]videoSourceInfo{
 	SourceDouYin: {
-		VideoShareUrlDomain: []string{"v.douyin.com", "www.iesdouyin.com", "www.douyin.com"},
+		VideoShareUrlDomain: []string{"v.douyin.com", "www.iesdouyin.com", "www.douyin.com", "haohuo.jinritemai.com"},
 		VideoShareUrlParser: douYin{},
 		VideoIdParser:       douYin{},
 	},

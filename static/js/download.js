@@ -80,7 +80,7 @@ async function downloadAllImages(images, title) {
         });
 
         // 生成文件名
-        const safeTitle = title.replace(/[^\w\s-]/g, '').trim() || 'images';
+        const safeTitle = title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim().slice(0, 100) || 'images';
         const fileName = `${safeTitle}_${new Date().getTime()}.zip`;
 
         // 下载ZIP文件

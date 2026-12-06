@@ -18,7 +18,7 @@ var errShortLinkDidNotRedirect = errors.New("short link did not redirect")
 
 // Additional hosts used for platform APIs, short-link destinations and media probes.
 var upstreamDomains = map[string][]string{
-	SourceDouYin:      {"ixigua.com", "aweme.snssdk.com", "douyinvod.com"},
+	SourceDouYin:      {"ixigua.com", "aweme.snssdk.com", "douyinvod.com", "haohuo.jinritemai.com"},
 	SourceKuaiShou:    {"v.m.chenzhongtech.com"},
 	SourceXiGua:       {"ixigua.com"},
 	SourcePiPiXia:     {"api.pipix.com"},

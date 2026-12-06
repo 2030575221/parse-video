@@ -48,13 +48,13 @@ func v1DouyinDownloadHandler(c *gin.Context) {
 		return
 	}
 	mediaURL, err := url.Parse(info.VideoUrl)
-	if err != nil || mediaURL == nil || mediaURL.Scheme != "https" || !isDouyinCDNHost(mediaURL.Hostname()) {
+	if err != nil || mediaURL == nil || mediaURL.Scheme != "https" || !isDouyinMediaHost(mediaURL.Hostname()) {
 		sendError(c, http.StatusBadGateway, ErrDownloadFailed, "抖音没有返回有效的视频下载地址，请重新解析")
 		return
 	}
 
-	// The parser resolves the short play URL first. Only stream from the final
-	// Douyin CDN host, so the browser never receives an expiring source URL.
+	// Reparse the share text for a fresh signed media URL, then stream only from
+	// a recognized Douyin media host so the browser never sees that URL.
 	client := parser.NewMediaClient([]string{info.VideoUrl, "https://douyinvod.com/"})
 	defer client.CloseIdleConnections()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, info.VideoUrl, nil)
@@ -102,6 +102,8 @@ func isDouyinShareHost(host string) bool {
 	switch strings.ToLower(strings.TrimSuffix(host, ".")) {
 	case "v.douyin.com", "www.douyin.com", "www.iesdouyin.com":
 		return true
+	case "haohuo.jinritemai.com":
+		return true
 	default:
 		return false
 	}
@@ -109,7 +111,7 @@ func isDouyinShareHost(host string) bool {
 
 func isDouyinMediaHost(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	return isDouyinCDNHost(host) || host == "aweme.snssdk.com"
+	return isDouyinCDNHost(host) || host == "aweme.snssdk.com" || host == "zjcdn.com" || strings.HasSuffix(host, ".zjcdn.com")
 }
 
 func isDouyinCDNHost(host string) bool {

@@ -45,8 +45,11 @@ async function downloadAllImages(images, title) {
                 }
 
                 const blob = await response.blob();
-                const fileName = `image_${String(index + 1).padStart(3, '0')}.${getImageExtension(item.url)}`;
-                imgFolder.file(fileName, blob);
+                const specFolder = item.spec ? imgFolder.folder("spec") : imgFolder;
+                const prefix = item.spec ? "spec_image" : "image";
+                const fileNumber = String(item.number || index + 1).padStart(3, '0');
+                const fileName = `${prefix}_${fileNumber}.${getImageExtension(item.url)}`;
+                specFolder.file(fileName, blob);
 
                 return { success: true, index: index + 1 };
             } catch (error) {

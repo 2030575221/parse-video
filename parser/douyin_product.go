@@ -94,10 +94,15 @@ func (d douYin) parseProductShareURL(ctx context.Context, productURL *url.URL) (
 		for _, media := range detail.Get("promotion_h5.head_figure_data.media_list").Array() {
 			switch media.Get("type").String() {
 			case "image":
+				specMedia := isDouyinProductSpecLabel(media.Get("name").String())
 				for _, image := range media.Get("content_list").Array() {
 					imageInfo := normalizeDouyinProductImageURL(image.Get("url").String())
 					if imageInfo != "" {
-						gallery = append(gallery, ImgInfo{Url: imageInfo})
+						if specMedia {
+							appendDouyinProductSpecImage(info, imageInfo)
+						} else {
+							gallery = append(gallery, ImgInfo{Url: imageInfo})
+						}
 					}
 				}
 			case "video":
@@ -111,9 +116,14 @@ func (d douYin) parseProductShareURL(ctx context.Context, productURL *url.URL) (
 				}
 			}
 		}
+		for _, image := range collectDouyinProductSpecImages(detail) {
+			appendDouyinProductSpecImage(info, image.Url)
+		}
 		if len(gallery) > 0 {
 			info.Images = gallery
 			info.CoverUrl = gallery[0].Url
+		} else if len(info.Product.SpecImages) > 0 {
+			info.CoverUrl = info.Product.SpecImages[0].Url
 		} else {
 			info.Product.DetailImageError = "商品详情接口未返回可用图片"
 		}
@@ -226,6 +236,132 @@ func (d douYin) fetchDouyinProductDetail(ctx context.Context, productURL *url.UR
 		return gjson.Result{}, errors.New("douyin product detail did not return product data")
 	}
 	return gjson.Parse(response.Body), nil
+}
+
+func collectDouyinProductSpecImages(promotion gjson.Result) []ImgInfo {
+	var roots []gjson.Result
+	collectDouyinSpecMetadataRoots(promotion, 0, &roots)
+
+	var images []ImgInfo
+	for _, root := range roots {
+		collectDouyinSpecImageURLs(root, false, 0, &images)
+	}
+	return images
+}
+
+func collectDouyinSpecMetadataRoots(value gjson.Result, depth int, roots *[]gjson.Result) {
+	if depth > 10 {
+		return
+	}
+	if value.IsArray() {
+		for _, child := range value.Array() {
+			collectDouyinSpecMetadataRoots(child, depth+1, roots)
+		}
+		return
+	}
+	if !value.IsObject() {
+		return
+	}
+	value.ForEach(func(key, child gjson.Result) bool {
+		name := strings.ToLower(key.String())
+		if isDouyinSpecMetadataKey(name) {
+			*roots = append(*roots, child)
+			return true
+		}
+		// Product gallery and review images are not SKU images. Avoid scanning those
+		// branches while looking for platform-specific spec metadata.
+		if name != "head_figure_data" && name != "comment_data" {
+			collectDouyinSpecMetadataRoots(child, depth+1, roots)
+		}
+		return true
+	})
+}
+
+func isDouyinSpecMetadataKey(name string) bool {
+	return strings.Contains(name, "sku") || strings.Contains(name, "spec") || strings.Contains(name, "variant")
+}
+
+func collectDouyinSpecImageURLs(value gjson.Result, imageContext bool, depth int, images *[]ImgInfo) {
+	if depth > 16 {
+		return
+	}
+	if value.IsArray() {
+		for _, child := range value.Array() {
+			collectDouyinSpecImageURLs(child, imageContext, depth+1, images)
+		}
+		return
+	}
+	if value.IsObject() {
+		value.ForEach(func(key, child gjson.Result) bool {
+			name := strings.ToLower(key.String())
+			childImageContext := imageContext || isDouyinSpecImageKey(name)
+			collectDouyinSpecImageURLs(child, childImageContext, depth+1, images)
+			return true
+		})
+		return
+	}
+	if value.Type != gjson.String {
+		return
+	}
+	if imageContext {
+		if imageURL := normalizeDouyinProductImageURL(value.String()); imageURL != "" {
+			*images = append(*images, ImgInfo{Url: imageURL})
+		}
+		return
+	}
+	encoded := strings.TrimSpace(value.String())
+	if strings.HasPrefix(encoded, "{") || strings.HasPrefix(encoded, "[") {
+		nested := gjson.Parse(encoded)
+		if nested.IsObject() || nested.IsArray() {
+			collectDouyinSpecImageURLs(nested, false, depth+1, images)
+		}
+	}
+}
+
+func isDouyinSpecImageKey(name string) bool {
+	if strings.Contains(name, "sku") && (strings.Contains(name, "image") || strings.Contains(name, "img") || strings.Contains(name, "pic")) {
+		return true
+	}
+	if strings.Contains(name, "url") && (strings.Contains(name, "image") || strings.Contains(name, "img") || strings.Contains(name, "pic") || strings.Contains(name, "photo")) {
+		return true
+	}
+	switch name {
+	case "image", "images", "img", "imgs", "pic", "pics", "picture", "pictures", "photo", "photos", "url_list", "image_list", "img_list":
+		return true
+	default:
+		return false
+	}
+}
+
+func isDouyinProductSpecLabel(label string) bool {
+	label = strings.ToLower(strings.TrimSpace(label))
+	for _, marker := range []string{"sku", "spec", "variant", "规格", "尺码", "颜色", "色号", "款式", "型号", "尺寸"} {
+		if strings.Contains(label, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func appendDouyinProductSpecImage(info *VideoParseInfo, rawURL string) {
+	imageURL := normalizeDouyinProductImageURL(rawURL)
+	if imageURL == "" {
+		return
+	}
+	parsed, _ := url.Parse(imageURL)
+	for _, existing := range info.Images {
+		existingURL, _ := url.Parse(existing.Url)
+		if existingURL != nil && existingURL.Path == parsed.Path {
+			return
+		}
+	}
+	for _, existing := range info.Product.SpecImages {
+		existingURL, _ := url.Parse(existing.Url)
+		if existingURL != nil && existingURL.Path == parsed.Path {
+			return
+		}
+	}
+	info.Product.SpecImages = append(info.Product.SpecImages, ImgInfo{Url: imageURL})
 }
 
 func getDouyinProductBrowser() (*douyinProductBrowser, error) {

@@ -69,12 +69,13 @@ type VideoParseInfo struct {
 }
 
 type ProductInfo struct {
-	ID               string `json:"id"`
-	PriceMin         int64  `json:"price_min,omitempty"` // 分
-	PriceMax         int64  `json:"price_max,omitempty"` // 分
-	Sales            int64  `json:"sales,omitempty"`
-	ShopName         string `json:"shop_name,omitempty"`
-	DetailImageError string `json:"detail_image_error,omitempty"`
+	ID               string    `json:"id"`
+	PriceMin         int64     `json:"price_min,omitempty"` // 分
+	PriceMax         int64     `json:"price_max,omitempty"` // 分
+	Sales            int64     `json:"sales,omitempty"`
+	ShopName         string    `json:"shop_name,omitempty"`
+	DetailImageError string    `json:"detail_image_error,omitempty"`
+	SpecImages       []ImgInfo `json:"spec_images,omitempty"`
 }
 
 type ImgInfo struct {

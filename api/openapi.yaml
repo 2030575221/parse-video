@@ -280,6 +280,14 @@ components:
             detail_image_error:
               type: string
               description: 详情图获取失败时返回的提示
+            spec_images:
+              type: array
+              description: 商品规格关联图片；仅详情接口返回规格图片时包含
+              items:
+                type: object
+                properties:
+                  url:
+                    type: string
 
     Platform:
       type: object

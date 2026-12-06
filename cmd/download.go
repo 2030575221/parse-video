@@ -145,6 +145,12 @@ func downloadMedia(ctx context.Context, info *parser.VideoParseInfo, outputDir s
 		addFile(fmt.Sprintf("图片 %d", i+1), img.Url, name, ".jpg", false)
 		addFile("LivePhoto", img.LivePhotoUrl, name+"_live", ".mp4", true)
 	}
+	if info.Product != nil {
+		for i, img := range info.Product.SpecImages {
+			name := fmt.Sprintf("%s_spec_%03d", baseName, i+1)
+			addFile(fmt.Sprintf("规格图 %d", i+1), img.Url, name, ".jpg", false)
+		}
+	}
 	addFile("封面", info.CoverUrl, baseName+"_cover", ".jpg", true)
 	addFile("音乐", info.MusicUrl, baseName+"_music", ".mp3", true)
 

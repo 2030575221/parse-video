@@ -94,9 +94,14 @@ function renderParseResult(data, shareText = "") {
     const gallery = Array.isArray(data.images) ? data.images.flatMap((item, index) => {
         const url = safeMediaURL(item?.url);
         const livePhotoURL = safeMediaURL(item?.live_photo_url);
-        return url || livePhotoURL ? [{ url, livePhotoURL, number: index + 1 }] : [];
+        return url || livePhotoURL ? [{ url, livePhotoURL, number: index + 1, spec: false }] : [];
     }) : [];
-    if (gallery.length > 0) {
+    const specGallery = Array.isArray(product?.spec_images) ? product.spec_images.flatMap((item, index) => {
+        const url = safeMediaURL(item?.url);
+        return url ? [{ url, livePhotoURL: "", number: index + 1, spec: true }] : [];
+    }) : [];
+    const allProductImages = [...gallery, ...specGallery];
+    if (allProductImages.length > 0) {
         const header = document.createElement("div");
         header.style.cssText = "display: flex; justify-content: space-between; align-items: center; margin-bottom: 1em;";
         const label = document.createElement("h4");
@@ -104,7 +109,7 @@ function renderParseResult(data, shareText = "") {
         label.textContent = product ? "商品图片" : "图集";
         header.append(label);
 
-        const images = gallery.filter(item => item.url);
+        const images = allProductImages.filter(item => item.url);
         if (images.length > 0) {
             const download = document.createElement("button");
             download.type = "button";
@@ -117,7 +122,8 @@ function renderParseResult(data, shareText = "") {
         }
         result.append(document.createElement("hr"), header);
 
-        for (const item of gallery) {
+        const renderGallery = items => {
+          for (const item of items) {
             const card = document.createElement("div");
             card.style.cssText = "display: inline-block; margin: 1em; text-align: center;";
             const links = document.createElement("div");
@@ -128,7 +134,9 @@ function renderParseResult(data, shareText = "") {
                 image.referrerPolicy = "no-referrer";
                 image.style.cssText = "width: 160px; display: block; margin-bottom: 0.5em;";
                 card.append(image);
-                const imageLink = appendDownloadLink(links, item.url, "下载图片", "image_" + item.number + "." + getImageExtension(item.url));
+                const imagePrefix = item.spec ? "spec_image_" : "image_";
+                const imageLabel = item.spec ? "下载规格图" : "下载图片";
+                const imageLink = appendDownloadLink(links, item.url, imageLabel, imagePrefix + item.number + "." + getImageExtension(item.url));
                 imageLink.style.cssText = "text-transform: none; margin-right: 0.5em;";
             }
             if (item.livePhotoURL) {
@@ -137,6 +145,14 @@ function renderParseResult(data, shareText = "") {
             }
             card.append(links);
             result.append(card);
+          }
+        };
+        renderGallery(gallery);
+        if (specGallery.length > 0) {
+            const specHeading = document.createElement("h5");
+            specHeading.textContent = "商品规格图";
+            result.append(specHeading);
+            renderGallery(specGallery);
         }
     }
 

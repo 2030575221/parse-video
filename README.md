@@ -94,7 +94,7 @@ Basic Auth 的两个环境变量同时留空时允许公开访问，仅配置其
 
 抖音商城商品分享链接也可解析商品标题、价格、销量、店铺、商品轮播图片和商品展示视频；图片支持预览并可打包下载，商品视频支持下载。SKU 规格通过抖音商城的独立规格接口获取，返回时会用 `product_spec` 表示规格组与选项，用 `sku_spec_info` 表示 SKU 组合及对应规格图；规格图会单独展示并加入商品图片压缩包。若抖音要求登录，服务会在 `sku_error` 或 `detail_image_error` 中说明原因。获取商品媒体需要服务端安装 Chrome/Chromium；也可以用 `PARSE_VIDEO_CHROME_PATH` 指定浏览器可执行文件路径。未能启动浏览器或抖音商城无法访问时，仍会返回分享信息里的主图。
 
-不想手动复制 Cookie 时，可运行 `go run main.go login-douyin` 打开项目专用的 Chrome 登录窗口。登录抖音商城后关闭窗口，解析器会复用这个浏览器配置目录中的会话。默认目录位于系统用户配置目录下的 `parse-video/douyin-product-profile`；可用 `PARSE_VIDEO_DOUYIN_PROFILE_DIR` 指定其他目录。登录窗口必须先关闭，解析服务才能使用同一个配置目录。也可继续使用 `PARSE_VIDEO_DOUYIN_PRODUCT_COOKIE` 传入已登录 Cookie 请求头作为替代方式。
+不想手动复制 Cookie 时，可运行 `go run main.go login-douyin "https://v.douyin.com/xxxxx"` 打开项目专用的 Chrome 登录窗口和对应商品页；不传链接时会打开抖音首页。登录抖音商城后关闭窗口，解析器会复用这个浏览器配置目录中的会话。默认目录位于系统用户配置目录下的 `parse-video/douyin-product-profile`；可用 `PARSE_VIDEO_DOUYIN_PROFILE_DIR` 指定其他目录。登录窗口必须先关闭，解析服务才能使用同一个配置目录。也可继续使用 `PARSE_VIDEO_DOUYIN_PRODUCT_COOKIE` 传入已登录 Cookie 请求头作为替代方式。
 
 ### 抖音详情回退
 

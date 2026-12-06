@@ -157,7 +157,7 @@ func (d douYin) parseProductShareURL(ctx context.Context, productURL *url.URL) (
 
 func douyinProductDetailErrorMessage(err error) string {
 	if errors.Is(err, errDouyinProductDetailNoData) {
-		return "抖音商城详情接口未返回商品数据。请运行 `go run main.go login-douyin` 登录后关闭窗口，再重新解析；也可配置 PARSE_VIDEO_DOUYIN_PRODUCT_COOKIE"
+		return "抖音商城详情接口未返回商品数据。请运行 `go run main.go login-douyin \"商品分享链接\"` 打开商品页并登录，关闭窗口后重新解析；也可配置 PARSE_VIDEO_DOUYIN_PRODUCT_COOKIE"
 	}
 	if strings.Contains(err.Error(), "Chrome") || strings.Contains(err.Error(), "Chromium") {
 		return "无法获取商品详情图，请确认 Chrome/Chromium 已安装且可启动，并检查抖音商城网络访问"
@@ -822,8 +822,12 @@ func getDouyinProductBrowser() (*douyinProductBrowser, error) {
 }
 
 // OpenDouyinProductLoginWindow opens Chrome with the same persistent profile used by product parsing.
-func OpenDouyinProductLoginWindow() (string, error) {
+func OpenDouyinProductLoginWindow(shareURL string) (string, error) {
 	chromePath, err := findDouyinChromePath()
+	if err != nil {
+		return "", err
+	}
+	targetURL, err := douyinProductLoginTargetURL(shareURL)
 	if err != nil {
 		return "", err
 	}
@@ -840,7 +844,7 @@ func OpenDouyinProductLoginWindow() (string, error) {
 		"--no-default-browser-check",
 		"--disable-background-mode",
 		"--new-window",
-		"https://haohuo.jinritemai.com/",
+		targetURL,
 	}
 	if proxy, ok := proxyURL.Load().(string); ok && proxy != "" {
 		args = append(args, "--proxy-server="+proxy)
@@ -853,6 +857,24 @@ func OpenDouyinProductLoginWindow() (string, error) {
 		return "", fmt.Errorf("释放 Chrome 启动进程失败: %w", err)
 	}
 	return profileDir, nil
+}
+
+func douyinProductLoginTargetURL(rawURL string) (string, error) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return "https://www.douyin.com/", nil
+	}
+	target, err := url.Parse(rawURL)
+	if err != nil || target.Scheme != "https" || target.User != nil || (target.Port() != "" && target.Port() != "443") {
+		return "", errors.New("登录链接必须是有效的 HTTPS 抖音商品分享链接")
+	}
+	if target.Hostname() == "v.douyin.com" && strings.HasPrefix(target.Path, "/") {
+		return target.String(), nil
+	}
+	if isDouyinProductURL(target) {
+		return target.String(), nil
+	}
+	return "", errors.New("登录链接仅支持 v.douyin.com 分享链接或 haohuo.jinritemai.com 商品链接")
 }
 
 func douyinProductProfileDir() (string, error) {

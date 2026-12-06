@@ -280,6 +280,9 @@ components:
             detail_image_error:
               type: string
               description: 详情图获取失败时返回的提示
+            sku_error:
+              type: string
+              description: 抖音规格接口失败时返回的提示，例如登录态缺失
             product_spec:
               type: array
               description: SKU 规格组选项，图片通过 image_url 返回

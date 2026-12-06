@@ -132,6 +132,12 @@ function renderParseResult(data, shareText = "") {
             }
             result.append(skuSection);
         }
+        if (typeof product.sku_error === "string" && product.sku_error) {
+            const skuWarning = document.createElement("p");
+            skuWarning.className = "product-result-details";
+            skuWarning.textContent = "SKU 规格获取失败：" + product.sku_error;
+            result.append(skuWarning);
+        }
         if (typeof product.detail_image_error === "string" && product.detail_image_error) {
             const imageWarning = document.createElement("p");
             imageWarning.className = "product-result-details";

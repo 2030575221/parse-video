@@ -19,12 +19,14 @@ import (
 	"sync"
 	"time"
 
+	cdpnetwork "github.com/chromedp/cdproto/network"
 	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 	"github.com/tidwall/gjson"
 )
 
 const douyinProductDetailEndpoint = "https://haohuo.jinritemai.com/aweme/v2/shop/promotion/pack/h5/"
+const douyinProductCookieEnv = "PARSE_VIDEO_DOUYIN_PRODUCT_COOKIE"
 
 var douyinProductBrowserState struct {
 	sync.Mutex
@@ -120,6 +122,16 @@ func (d douYin) parseProductShareURL(ctx context.Context, productURL *url.URL) (
 			appendDouyinProductSpecImage(info, image.Url)
 		}
 		info.Product.ProductSpec, info.Product.SKUSpecInfo = collectDouyinProductSKUData(detail)
+		commonSpecGroups, commonSKUs := collectDouyinCommonSKUData(detail.Get("promotion_h5.sku_data"))
+		for _, group := range commonSpecGroups {
+			mergeDouyinProductSpecGroup(&info.Product.ProductSpec, group)
+		}
+		for _, sku := range commonSKUs {
+			mergeDouyinProductSKUInfo(&info.Product.SKUSpecInfo, sku)
+		}
+		if skuError := strings.TrimSpace(detail.Get("sku_error").String()); skuError != "" {
+			info.Product.SKUError = skuError
+		}
 		if len(gallery) > 0 {
 			info.Images = gallery
 			info.CoverUrl = gallery[0].Url
@@ -163,6 +175,9 @@ func (d douYin) fetchDouyinProductDetail(ctx context.Context, productURL *url.UR
 	defer stopRequestCancellation()
 	pageCtx, cancelPage := context.WithTimeout(tabCtx, 40*time.Second)
 	defer cancelPage()
+	if err := setDouyinProductCookies(pageCtx); err != nil {
+		return gjson.Result{}, fmt.Errorf("设置抖音商城登录态失败: %w", err)
+	}
 
 	if err := chromedp.Run(pageCtx, chromedp.Navigate(productURL.String())); err != nil {
 		if ctx.Err() != nil {
@@ -180,7 +195,8 @@ func (d douYin) fetchDouyinProductDetail(ctx context.Context, productURL *url.UR
 	}
 
 	verifyFP := "verify_" + d.randSeq(32)
-	requestQuery := "is_h5=1&is_native_h5=1&origin_type=detail_share_v2&verifyFp=" + url.QueryEscape(verifyFP)
+	originType := douyinProductOriginType(productURL)
+	requestQuery := "is_h5=1&is_native_h5=1&origin_type=" + url.QueryEscape(originType) + "&verifyFp=" + url.QueryEscape(verifyFP)
 	requestURL := douyinProductDetailEndpoint + "?" + requestQuery
 	encodedBody, err := json.Marshal(body.Encode())
 	if err != nil {
@@ -236,7 +252,129 @@ func (d douYin) fetchDouyinProductDetail(ctx context.Context, productURL *url.UR
 	if !gjson.Get(response.Body, "promotion_h5").Exists() {
 		return gjson.Result{}, errors.New("douyin product detail did not return product data")
 	}
-	return gjson.Parse(response.Body), nil
+	skuData, skuErr := d.fetchDouyinProductSKUs(pageCtx, productURL, productID)
+	var document map[string]any
+	if err := json.Unmarshal([]byte(response.Body), &document); err != nil {
+		return gjson.Result{}, errors.New("decode douyin product detail response failed")
+	}
+	if promotion, ok := document["promotion_h5"].(map[string]any); ok && skuData.Exists() {
+		promotion["sku_data"] = json.RawMessage(skuData.Raw)
+	}
+	if skuErr != nil {
+		document["sku_error"] = skuErr.Error()
+	}
+	encoded, err := json.Marshal(document)
+	if err != nil {
+		return gjson.Result{}, errors.New("encode douyin product detail response failed")
+	}
+	return gjson.ParseBytes(encoded), nil
+}
+
+func setDouyinProductCookies(ctx context.Context) error {
+	cookieHeader := strings.TrimSpace(os.Getenv(douyinProductCookieEnv))
+	if cookieHeader == "" {
+		return nil
+	}
+	if err := chromedp.Run(ctx, cdpnetwork.Enable()); err != nil {
+		return err
+	}
+	for _, part := range strings.Split(cookieHeader, ";") {
+		name, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		name = strings.TrimSpace(name)
+		value = strings.TrimSpace(value)
+		if !ok || name == "" || strings.ContainsAny(name, " \t\r\n;=") {
+			continue
+		}
+		err := cdpnetwork.SetCookie(name, value).
+			WithURL("https://haohuo.jinritemai.com/").
+			WithPath("/").
+			WithSecure(true).
+			Do(ctx)
+		if err != nil {
+			return errors.New("浏览器拒绝设置 Cookie")
+		}
+	}
+	return nil
+}
+
+func (d douYin) fetchDouyinProductSKUs(ctx context.Context, productURL *url.URL, productID string) (gjson.Result, error) {
+	query := url.Values{
+		"use_new_price": {"1"},
+		"product_id":    {productID},
+		"promotion_id":  {douyinProductPromotionID(productURL, productID)},
+		"button_type":   {"1"},
+		"tag":           {"0"},
+		"scene_type":    {"103"},
+		"action_type":   {"3"},
+		"origin_type":   {douyinProductOriginType(productURL)},
+		"aid":           {"1522"},
+	}
+	schema := parseDouyinProductSchema(productURL.Query().Get("detail_schema"))
+	if schema != nil {
+		schemaValues := schema.Query()
+		query.Set("item_id", validDouyinProductID(schemaValues.Get("item_id")))
+		query.Set("author_id", validDouyinProductID(schemaValues.Get("kol_id")))
+	}
+	if query.Get("author_id") == "" {
+		query.Set("author_id", validDouyinProductAuthorID(productURL))
+	}
+	if secAuthorID := strings.TrimSpace(productURL.Query().Get("sec_author_id")); secAuthorID != "" {
+		query.Set("sec_author_id", secAuthorID)
+	}
+	endpoint := "/live/promotion/common_skus/?" + query.Encode()
+	encodedEndpoint, err := json.Marshal(endpoint)
+	if err != nil {
+		return gjson.Result{}, errors.New("encode douyin SKU endpoint failed")
+	}
+	script := fmt.Sprintf(`(async () => {
+  let timer;
+  try {
+    const request = (async () => {
+      const response = await window.fetch(%s, {method: "GET", credentials: "include", headers: {"Accept": "application/json, text/plain, */*"}});
+      return {status: response.status, body: await response.text()};
+    })();
+    const timeout = new Promise(resolve => { timer = setTimeout(() => resolve({timeout: true}), 5000); });
+    return JSON.stringify(await Promise.race([request, timeout]));
+  } catch (error) {
+    return JSON.stringify({error: String(error)});
+  } finally {
+    clearTimeout(timer);
+  }
+})()`, string(encodedEndpoint))
+	var resultText string
+	awaitPromise := func(params *cdpruntime.EvaluateParams) *cdpruntime.EvaluateParams {
+		return params.WithAwaitPromise(true)
+	}
+	if err := chromedp.Run(ctx, chromedp.Evaluate(script, &resultText, awaitPromise)); err != nil {
+		return gjson.Result{}, errors.New("request douyin SKU data failed")
+	}
+	var response struct {
+		Status  int    `json:"status"`
+		Body    string `json:"body"`
+		Error   string `json:"error"`
+		Timeout bool   `json:"timeout"`
+	}
+	if err := json.Unmarshal([]byte(resultText), &response); err != nil || response.Error != "" {
+		return gjson.Result{}, errors.New("read douyin SKU response failed")
+	}
+	if response.Timeout {
+		return gjson.Result{}, errors.New("抖音规格接口请求超时")
+	}
+	if response.Status < http.StatusOK || response.Status >= http.StatusMultipleChoices {
+		return gjson.Result{}, fmt.Errorf("douyin SKU endpoint returned status %d", response.Status)
+	}
+	result := gjson.Parse(response.Body)
+	if data := result.Get("data"); data.IsObject() {
+		return data, nil
+	}
+	message := strings.TrimSpace(result.Get("msg").String())
+	if strings.Contains(message, "未登录") || strings.Contains(message, "登录") {
+		return gjson.Result{}, errors.New("抖音规格接口要求登录，当前登录态缺失或已失效")
+	}
+	if message != "" && len([]rune(message)) <= 80 {
+		return gjson.Result{}, fmt.Errorf("抖音规格接口未返回数据：%s", message)
+	}
+	return gjson.Result{}, errors.New("抖音规格接口未返回数据")
 }
 
 func collectDouyinProductSpecImages(promotion gjson.Result) []ImgInfo {
@@ -248,6 +386,84 @@ func collectDouyinProductSpecImages(promotion gjson.Result) []ImgInfo {
 		collectDouyinSpecImageURLs(root, false, 0, &images)
 	}
 	return images
+}
+
+func collectDouyinCommonSKUData(data gjson.Result) ([]ProductSpecGroup, []ProductSKUInfo) {
+	var groups []ProductSpecGroup
+	for _, rawGroup := range data.Get("specs").Array() {
+		if group, ok := parseDouyinProductSpecGroup(rawGroup); ok {
+			mergeDouyinProductSpecGroup(&groups, group)
+		}
+	}
+
+	imagesByKey := make(map[string]string)
+	for _, key := range []string{"pic", "small_pic", "big_pic"} {
+		data.Get(key).ForEach(func(name, value gjson.Result) bool {
+			var images []ImgInfo
+			collectDouyinSpecImageURLs(value, true, 0, &images)
+			if len(images) > 0 {
+				imagesByKey[name.String()] = images[0].Url
+			}
+			return true
+		})
+	}
+	for groupIndex := range groups {
+		for optionIndex := range groups[groupIndex].ItemList {
+			option := &groups[groupIndex].ItemList[optionIndex]
+			if option.ImageURL == "" {
+				option.ImageURL = imagesByKey[option.ID]
+			}
+		}
+	}
+
+	var skus []ProductSKUInfo
+	data.Get("skus").ForEach(func(key, value gjson.Result) bool {
+		skuKey := strings.TrimSpace(key.String())
+		sku := ProductSKUInfo{
+			ID:           firstDouyinProductString(value, "sku_id", "id"),
+			Price:        parseDouyinPriceFen(firstDouyinProductString(value, "price", "sale_price", "discount_price")),
+			MerchantCode: firstDouyinProductString(value, "sku_merchant_code", "merchant_code", "sku_code"),
+		}
+		var images []ImgInfo
+		collectDouyinSpecImageURLs(value, false, 0, &images)
+		if len(images) > 0 {
+			sku.ImageURL = images[0].Url
+		}
+		if sku.ImageURL == "" {
+			for _, imageKey := range []string{skuKey, sku.ID} {
+				if imageKey != "" && imagesByKey[imageKey] != "" {
+					sku.ImageURL = imagesByKey[imageKey]
+					break
+				}
+			}
+		}
+
+		selectedIDs := strings.Split(skuKey, "_")
+		for _, group := range groups {
+			for _, option := range group.ItemList {
+				if option.ID == "" {
+					continue
+				}
+				for _, selectedID := range selectedIDs {
+					if option.ID == selectedID {
+						sku.SKUSpec = append(sku.SKUSpec, ProductSpecGroup{
+							GroupName: group.GroupName,
+							ItemList:  []ProductSpecOption{option},
+						})
+						if sku.ImageURL == "" {
+							sku.ImageURL = option.ImageURL
+						}
+						break
+					}
+				}
+			}
+		}
+		if sku.ID != "" || len(sku.SKUSpec) > 0 {
+			skus = append(skus, sku)
+		}
+		return true
+	})
+	return groups, skus
 }
 
 func collectDouyinProductSKUData(detail gjson.Result) ([]ProductSpecGroup, []ProductSKUInfo) {
@@ -298,7 +514,7 @@ func collectDouyinSKUData(value gjson.Result, depth int, productSpecs *[]Product
 
 func parseDouyinProductSpecGroup(value gjson.Result) (ProductSpecGroup, bool) {
 	name := firstDouyinProductString(value, "group_name", "spec_name", "name")
-	items := firstDouyinProductArray(value, "item_list", "options", "items", "list", "values")
+	items := firstDouyinProductArray(value, "item_list", "spec_items", "options", "items", "list", "values")
 	if name == "" || !items.Exists() || !items.IsArray() {
 		return ProductSpecGroup{}, false
 	}
@@ -409,8 +625,21 @@ func mergeDouyinProductSpecGroup(groups *[]ProductSpecGroup, incoming ProductSpe
 }
 
 func mergeDouyinProductSKUInfo(skus *[]ProductSKUInfo, incoming ProductSKUInfo) {
-	for _, existing := range *skus {
+	for index := range *skus {
+		existing := &(*skus)[index]
 		if incoming.ID != "" && existing.ID == incoming.ID {
+			if existing.Price == 0 {
+				existing.Price = incoming.Price
+			}
+			if existing.MerchantCode == "" {
+				existing.MerchantCode = incoming.MerchantCode
+			}
+			if existing.ImageURL == "" {
+				existing.ImageURL = incoming.ImageURL
+			}
+			if len(existing.SKUSpec) == 0 {
+				existing.SKUSpec = incoming.SKUSpec
+			}
 			return
 		}
 	}
@@ -621,6 +850,11 @@ func douyinProductDetailRequestBody(productURL *url.URL, productID string) (url.
 	if schema != nil {
 		schemaValues = schema.Query()
 	}
+	promotionID := douyinProductPromotionID(productURL, productID)
+	itemID := validDouyinProductID(schemaValues.Get("item_id"))
+	if itemID == "" {
+		itemID = "0"
+	}
 
 	requestAdditions := strings.TrimSpace(schemaValues.Get("request_additions"))
 	if requestAdditions == "" {
@@ -684,16 +918,16 @@ func douyinProductDetailRequestBody(productURL *url.URL, productID string) (url.
 		"is_h5":              {"1"},
 		"bff_type":           {"2"},
 		"is_in_app":          {"0"},
-		"origin_type":        {"detail_share_v2"},
+		"origin_type":        {douyinProductOriginType(productURL)},
 		"promotion_ids":      {productID},
-		"item_id":            {"0"},
+		"item_id":            {itemID},
 		"meta_param":         {metaParam},
 		"source_page":        {sourcePage},
 		"request_additions":  {requestAdditions},
 		"author_id":          {authorID},
 		"isFromVideo":        {"false"},
 		"ec_s":               {schemaValues.Get("ec_s")},
-		"ec_promotion_id":    {productID},
+		"ec_promotion_id":    {promotionID},
 		"enter_from":         {enterFrom},
 		"enable_timing":      {"true"},
 		"from_internal_feed": {fallbackDouyinProductValue(additionFields["from_internal_feed"], "false")},
@@ -703,6 +937,46 @@ func douyinProductDetailRequestBody(productURL *url.URL, productID string) (url.
 		"is_new_h5_bff":      {"1"},
 	}
 	return body, nil
+}
+
+func douyinProductOriginType(productURL *url.URL) string {
+	if productURL != nil {
+		if originType := strings.TrimSpace(productURL.Query().Get("h5_origin_type")); originType != "" {
+			return originType
+		}
+	}
+	return "detail_share_v2"
+}
+
+func douyinProductPromotionID(productURL *url.URL, productID string) string {
+	if productURL == nil {
+		return productID
+	}
+	if schema := parseDouyinProductSchema(productURL.Query().Get("detail_schema")); schema != nil {
+		if promotionID := validDouyinProductID(schema.Query().Get("promotion_id")); promotionID != "" {
+			return promotionID
+		}
+	}
+	if promotionID := validDouyinProductID(productURL.Query().Get("promotion_id")); promotionID != "" {
+		return promotionID
+	}
+	return productID
+}
+
+func validDouyinProductID(value string) string {
+	value = strings.TrimSpace(value)
+	if _, err := strconv.ParseUint(value, 10, 64); err != nil {
+		return ""
+	}
+	return value
+}
+
+func validDouyinProductAuthorID(productURL *url.URL) string {
+	if productURL == nil {
+		return ""
+	}
+	authorID := strings.SplitN(productURL.Query().Get("origin_id"), "_", 2)[0]
+	return validDouyinProductID(authorID)
 }
 
 func parseDouyinProductSchema(raw string) *url.URL {

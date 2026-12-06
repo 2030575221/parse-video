@@ -75,6 +75,7 @@ type ProductInfo struct {
 	Sales            int64              `json:"sales,omitempty"`
 	ShopName         string             `json:"shop_name,omitempty"`
 	DetailImageError string             `json:"detail_image_error,omitempty"`
+	SKUError         string             `json:"sku_error,omitempty"`
 	ProductSpec      []ProductSpecGroup `json:"product_spec,omitempty"`
 	SKUSpecInfo      []ProductSKUInfo   `json:"sku_spec_info,omitempty"`
 	SpecImages       []ImgInfo          `json:"spec_images,omitempty"`

@@ -157,7 +157,7 @@ func (d douYin) parseProductShareURL(ctx context.Context, productURL *url.URL) (
 
 func douyinProductDetailErrorMessage(err error) string {
 	if errors.Is(err, errDouyinProductDetailNoData) {
-		return "抖音商城详情接口未返回商品数据。请检查网络代理和登录状态；获取 SKU 规格图需要配置 PARSE_VIDEO_DOUYIN_PRODUCT_COOKIE"
+		return "抖音商城详情接口未返回商品数据。请运行 `go run main.go login-douyin` 登录后关闭窗口，再重新解析；也可配置 PARSE_VIDEO_DOUYIN_PRODUCT_COOKIE"
 	}
 	if strings.Contains(err.Error(), "Chrome") || strings.Contains(err.Error(), "Chromium") {
 		return "无法获取商品详情图，请确认 Chrome/Chromium 已安装且可启动，并检查抖音商城网络访问"
@@ -784,9 +784,17 @@ func getDouyinProductBrowser() (*douyinProductBrowser, error) {
 	if err != nil {
 		return nil, err
 	}
+	profileDir, err := douyinProductProfileDir()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(profileDir, 0o700); err != nil {
+		return nil, fmt.Errorf("创建抖音商城浏览器配置目录失败: %w", err)
+	}
 	options := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
 	options = append(options,
 		chromedp.ExecPath(chromePath),
+		chromedp.UserDataDir(profileDir),
 		chromedp.Headless,
 		chromedp.NoFirstRun,
 		chromedp.NoDefaultBrowserCheck,
@@ -799,7 +807,7 @@ func getDouyinProductBrowser() (*douyinProductBrowser, error) {
 	if err := chromedp.Run(browserCtx); err != nil {
 		cancelBrowser()
 		cancelAllocator()
-		return nil, errors.New("启动 Chrome 失败")
+		return nil, errors.New("启动 Chrome 失败，请先关闭抖音商城专用登录窗口后重试")
 	}
 	browser := &douyinProductBrowser{
 		ctx: browserCtx,
@@ -811,6 +819,52 @@ func getDouyinProductBrowser() (*douyinProductBrowser, error) {
 	}
 	douyinProductBrowserState.browser = browser
 	return browser, nil
+}
+
+// OpenDouyinProductLoginWindow opens Chrome with the same persistent profile used by product parsing.
+func OpenDouyinProductLoginWindow() (string, error) {
+	chromePath, err := findDouyinChromePath()
+	if err != nil {
+		return "", err
+	}
+	profileDir, err := douyinProductProfileDir()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(profileDir, 0o700); err != nil {
+		return "", fmt.Errorf("创建抖音商城浏览器配置目录失败: %w", err)
+	}
+	args := []string{
+		"--user-data-dir=" + profileDir,
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-background-mode",
+		"--new-window",
+		"https://haohuo.jinritemai.com/",
+	}
+	if proxy, ok := proxyURL.Load().(string); ok && proxy != "" {
+		args = append(args, "--proxy-server="+proxy)
+	}
+	command := exec.Command(chromePath, args...)
+	if err := command.Start(); err != nil {
+		return "", fmt.Errorf("打开抖音商城专用 Chrome 窗口失败: %w", err)
+	}
+	if err := command.Process.Release(); err != nil {
+		return "", fmt.Errorf("释放 Chrome 启动进程失败: %w", err)
+	}
+	return profileDir, nil
+}
+
+func douyinProductProfileDir() (string, error) {
+	profileDir := strings.TrimSpace(os.Getenv("PARSE_VIDEO_DOUYIN_PROFILE_DIR"))
+	if profileDir == "" {
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			return "", fmt.Errorf("获取用户配置目录失败: %w", err)
+		}
+		profileDir = filepath.Join(configDir, "parse-video", "douyin-product-profile")
+	}
+	return filepath.Abs(profileDir)
 }
 
 // CloseDouyinProductBrowser releases the headless browser used for product detail requests.

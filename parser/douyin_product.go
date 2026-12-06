@@ -28,6 +28,8 @@ import (
 const douyinProductDetailEndpoint = "https://haohuo.jinritemai.com/aweme/v2/shop/promotion/pack/h5/"
 const douyinProductCookieEnv = "PARSE_VIDEO_DOUYIN_PRODUCT_COOKIE"
 
+var errDouyinProductDetailNoData = errors.New("douyin product detail did not return product data")
+
 var douyinProductBrowserState struct {
 	sync.Mutex
 	browser *douyinProductBrowser
@@ -141,7 +143,7 @@ func (d douYin) parseProductShareURL(ctx context.Context, productURL *url.URL) (
 			info.Product.DetailImageError = "商品详情接口未返回可用图片"
 		}
 	} else {
-		info.Product.DetailImageError = "无法获取商品详情图，请确认 Chrome/Chromium 已安装且抖音商城可访问"
+		info.Product.DetailImageError = douyinProductDetailErrorMessage(err)
 	}
 
 	if info.Title == "" {
@@ -151,6 +153,16 @@ func (d douYin) parseProductShareURL(ctx context.Context, productURL *url.URL) (
 		info.CoverUrl = info.Images[0].Url
 	}
 	return info, nil
+}
+
+func douyinProductDetailErrorMessage(err error) string {
+	if errors.Is(err, errDouyinProductDetailNoData) {
+		return "抖音商城详情接口未返回商品数据。请检查网络代理和登录状态；获取 SKU 规格图需要配置 PARSE_VIDEO_DOUYIN_PRODUCT_COOKIE"
+	}
+	if strings.Contains(err.Error(), "Chrome") || strings.Contains(err.Error(), "Chromium") {
+		return "无法获取商品详情图，请确认 Chrome/Chromium 已安装且可启动，并检查抖音商城网络访问"
+	}
+	return "无法获取商品详情图，请检查 Chrome/Chromium、网络代理和抖音商城登录状态"
 }
 
 func (d douYin) fetchDouyinProductDetail(ctx context.Context, productURL *url.URL, productID string) (gjson.Result, error) {
@@ -250,7 +262,7 @@ func (d douYin) fetchDouyinProductDetail(ctx context.Context, productURL *url.UR
 		return gjson.Result{}, fmt.Errorf("douyin product detail returned status code %d", status.Int())
 	}
 	if !gjson.Get(response.Body, "promotion_h5").Exists() {
-		return gjson.Result{}, errors.New("douyin product detail did not return product data")
+		return gjson.Result{}, errDouyinProductDetailNoData
 	}
 	skuData, skuErr := d.fetchDouyinProductSKUs(pageCtx, productURL, productID)
 	var document map[string]any
